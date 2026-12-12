@@ -93,18 +93,16 @@ function lerp(a: number, b: number, t: number): number {
 // ---------------------------------------------------------------------------
 // Cubism-Style 5x5 Master Head Warp Deformer Lattice (25 control points)
 // ---------------------------------------------------------------------------
-// Columns: x = [0.06, 0.28, 0.50, 0.72, 0.94] -> exact midline & cheek rims
-// Rows:    y = [0.02, 0.27, 0.52, 0.77, 1.02] -> exact brow, eye, & chin lines
-// Only 25 control points run the 3D ellipsoid projection + perspective division
-// once per frame; all 105 head vertices evaluate fast zero-division bilinear
-// lattice interpolation (with static-rest layers using pre-baked cell weights!).
+// Domain dynamically adapts to each character's head ellipse AND full head/hair
+// bounding box so col=2 sits on `headCx`, row=2 sits on `headCy`, and no hair
+// or accessory vertex ever extrapolates outside [0..4].
 const LATTICE_N = 5;
-const LATTICE_X0 = 0.06;
-const LATTICE_STEP_X = 0.22;
-const LATTICE_INV_X = 1.0 / LATTICE_STEP_X;
-const LATTICE_Y0 = 0.02;
-const LATTICE_STEP_Y = 0.25;
-const LATTICE_INV_Y = 1.0 / LATTICE_STEP_Y;
+let latticeX0 = 0.06;
+let latticeStepX = 0.22;
+let latticeInvX = 1.0 / latticeStepX;
+let latticeY0 = 0.02;
+let latticeStepY = 0.25;
+let latticeInvY = 1.0 / latticeStepY;
 
 const LATTICE_UX = new Float32Array(25);
 const LATTICE_UY = new Float32Array(25);
@@ -112,16 +110,44 @@ const LATTICE_Z0 = new Float32Array(25);
 const warpGridX = new Float32Array(25);
 const warpGridY = new Float32Array(25);
 
-function rebuildLatticeForRig(cfg: CharacterRigConfig): void {
+function rebuildLatticeForRig(cfg: CharacterRigConfig, pack?: CharacterPackSpec): void {
   const hcx = cfg.headCx;
   const hcy = cfg.headCy;
   const hrx = cfg.headRx;
   const hry = cfg.headRy;
+
+  let minX = hcx - hrx * 2.05;
+  let maxX = hcx + hrx * 2.05;
+  let minY = hcy - hry * 2.05;
+  let maxY = hcy + hry * 2.05;
+
+  if (pack) {
+    for (let s = 0; s < pack.meshes.length; s++) {
+      if (s === 1) continue; // body uses BodyDeformer, not head lattice
+      const m = pack.meshes[s];
+      if (!m || m.vertexCount <= 0) continue;
+      const b = m.box;
+      if (b[0] < minX) minX = b[0];
+      if (b[2] > maxX) maxX = b[2];
+      if (b[1] < minY) minY = b[1];
+      if (b[3] > maxY) maxY = b[3];
+    }
+  }
+
+  const halfSpanX = Math.max(hrx * 2.05, Math.max(hcx - minX, maxX - hcx) + 0.03);
+  const halfSpanY = Math.max(hry * 2.05, Math.max(hcy - minY, maxY - hcy) + 0.03);
+  latticeX0 = hcx - halfSpanX;
+  latticeStepX = halfSpanX * 0.5;
+  latticeInvX = 1.0 / latticeStepX;
+  latticeY0 = hcy - halfSpanY;
+  latticeStepY = halfSpanY * 0.5;
+  latticeInvY = 1.0 / latticeStepY;
+
   for (let row = 0; row < LATTICE_N; row++) {
-    const gy = LATTICE_Y0 + row * LATTICE_STEP_Y;
+    const gy = latticeY0 + row * latticeStepY;
     const uy = (gy - hcy) / hry;
     for (let col = 0; col < LATTICE_N; col++) {
-      const gx = LATTICE_X0 + col * LATTICE_STEP_X;
+      const gx = latticeX0 + col * latticeStepX;
       const ux = (gx - hcx) / hrx;
       const idx = row * LATTICE_N + col;
       LATTICE_UX[idx] = ux;
@@ -131,7 +157,7 @@ function rebuildLatticeForRig(cfg: CharacterRigConfig): void {
   }
 }
 
-rebuildLatticeForRig(activeRig);
+rebuildLatticeForRig(activeRig, activePack);
 
 interface MeshBufferSlot {
   readonly key: MikaMeshKey;
@@ -145,15 +171,167 @@ interface MeshBufferSlot {
   bytes: Uint8Array;
   fullBytes: Uint8Array | null;
   f32: Float32Array;
+  hairLen: number;
   usingFull: boolean;
   nodeId: number;
   texHandle: number;
   cleared: boolean;
 }
 
+// Single-eye wink overlay node (`mika-eyeBlink`) & pre-baked per-eye lash geometry
+// Zero per-frame allocations: rebuilt only when character geometry loads!
+let eyeBlinkNodeId = 0;
+let eyeBlinkCleared = true;
+let eyeBlinkBytes: Uint8Array = EMPTY_BYTES;
+let eyeBlinkDv: DataView = new DataView(new ArrayBuffer(0));
+let eyeBlinkF32: Float32Array = new Float32Array(0);
+let eyeLashLeftIdx: Uint16Array = new Uint16Array(0);
+let eyeLashRightIdx: Uint16Array = new Uint16Array(0);
+let eyeLashArchW: Float32Array = new Float32Array(0);
+let eyeLashIsTop: Uint8Array = new Uint8Array(0);
+let eyeLashActiveMode = 0; // 0 = both eyes, 1 = left only, 2 = right only
+let eyeBlinkActiveSide = 0; // 0 = none, 1 = left closed, 2 = right closed
+
+// Pre-baked mouth geometry center (supports off-center mouths cleanly)
+let mouthMidGx = 0.5;
+let mouthHalfW = 0.5;
+let mouthMidStageX = 0.5;
+
+function buildEyeLashAux(spec: CharacterMeshLayer): void {
+  const vc = spec.vertexCount;
+  const ic = spec.indexCount;
+  eyeLashActiveMode = 0;
+  eyeBlinkActiveSide = 0;
+  if (vc <= 0 || ic <= 0) {
+    eyeBlinkBytes = EMPTY_BYTES;
+    eyeBlinkDv = new DataView(new ArrayBuffer(0));
+    eyeBlinkF32 = new Float32Array(0);
+    eyeLashLeftIdx = new Uint16Array(0);
+    eyeLashRightIdx = new Uint16Array(0);
+    eyeLashArchW = new Float32Array(0);
+    eyeLashIsTop = new Uint8Array(0);
+    return;
+  }
+
+  const rv = spec.restVerts;
+  // Measure each eye's exact horizontal & vertical span from restVerts
+  let lMinX = 1, lMaxX = 0, lMinY = 1, lMaxY = 0;
+  let rMinX = 1, rMaxX = 0, rMinY = 1, rMaxY = 0;
+  for (let i = 0; i < vc; i++) {
+    const gx = rv[i * 6 + 4]!;
+    const gy = rv[i * 6 + 5]!;
+    if (gx < 0.5) {
+      if (gx < lMinX) lMinX = gx;
+      if (gx > lMaxX) lMaxX = gx;
+      if (gy < lMinY) lMinY = gy;
+      if (gy > lMaxY) lMaxY = gy;
+    } else {
+      if (gx < rMinX) rMinX = gx;
+      if (gx > rMaxX) rMaxX = gx;
+      if (gy < rMinY) rMinY = gy;
+      if (gy > rMaxY) rMaxY = gy;
+    }
+  }
+  const lMidX = (lMinX + lMaxX) * 0.5;
+  const lHalfW = Math.max(1e-4, (lMaxX - lMinX) * 0.5);
+  const lMidY = (lMinY + lMaxY) * 0.5;
+  const rMidX = (rMinX + rMaxX) * 0.5;
+  const rHalfW = Math.max(1e-4, (rMaxX - rMinX) * 0.5);
+  const rMidY = (rMinY + rMaxY) * 0.5;
+
+  const archW = new Float32Array(vc);
+  const isTop = new Uint8Array(vc);
+  for (let i = 0; i < vc; i++) {
+    const gx = rv[i * 6 + 4]!;
+    const gy = rv[i * 6 + 5]!;
+    if (gx < 0.5) {
+      const u = clamp((gx - lMidX) / lHalfW, -1, 1);
+      archW[i] = 1.0 - u * u;
+      isTop[i] = gy < lMidY ? 1 : 0;
+    } else {
+      const u = clamp((gx - rMidX) / rHalfW, -1, 1);
+      archW[i] = 1.0 - u * u;
+      isTop[i] = gy < rMidY ? 1 : 0;
+    }
+  }
+  eyeLashArchW = archW;
+  eyeLashIsTop = isTop;
+
+  // Partition triangles into left-eye and right-eye subsets for single-eye wink!
+  const lTri: number[] = [];
+  const rTri: number[] = [];
+  for (let t = 0; t + 2 < ic; t += 3) {
+    const i0 = spec.indices[t]!;
+    const i1 = spec.indices[t + 1]!;
+    const i2 = spec.indices[t + 2]!;
+    const avgGx = (rv[i0 * 6 + 4]! + rv[i1 * 6 + 4]! + rv[i2 * 6 + 4]!) / 3.0;
+    if (avgGx < 0.5) {
+      lTri.push(i0, i1, i2);
+    } else {
+      rTri.push(i0, i1, i2);
+    }
+  }
+  eyeLashLeftIdx = new Uint16Array(lTri);
+  eyeLashRightIdx = new Uint16Array(rTri);
+
+  // Allocate companion mesh buffer for `mika-eyeBlink` (holds at most max(left, right) tris)
+  const sideIc = Math.max(lTri.length, rTri.length);
+  if (sideIc > 0) {
+    const byteLen = 8 + vc * 16 + sideIc * 2;
+    const allocLen = (byteLen + 3) & ~3;
+    const buf = new ArrayBuffer(allocLen);
+    const dv = new DataView(buf);
+    const f32 = new Float32Array(buf);
+    dv.setUint16(0, vc, true);
+    dv.setUint16(2, sideIc, true);
+    dv.setUint32(4, 0, true);
+    for (let i = 0; i < vc; i++) {
+      const i6 = i * 6;
+      const base = 2 + i * 4;
+      f32[base] = rv[i6]!;
+      f32[base + 1] = rv[i6 + 1]!;
+      f32[base + 2] = rv[i6 + 2]!;
+      f32[base + 3] = rv[i6 + 3]!;
+    }
+    eyeBlinkBytes = new Uint8Array(buf, 0, byteLen);
+    eyeBlinkDv = dv;
+    eyeBlinkF32 = f32;
+  } else {
+    eyeBlinkBytes = EMPTY_BYTES;
+    eyeBlinkDv = new DataView(new ArrayBuffer(0));
+    eyeBlinkF32 = new Float32Array(0);
+  }
+}
+
+function buildMouthAux(spec: CharacterMeshLayer): void {
+  const vc = spec.vertexCount;
+  if (vc <= 0) {
+    mouthMidGx = 0.5;
+    mouthHalfW = 0.5;
+    mouthMidStageX = activeRig.headCx;
+    return;
+  }
+  const rv = spec.restVerts;
+  let minGx = 1, maxGx = 0, minRx = 1, maxRx = 0;
+  for (let i = 0; i < vc; i++) {
+    const rx = rv[i * 6]!;
+    const gx = rv[i * 6 + 4]!;
+    if (gx < minGx) minGx = gx;
+    if (gx > maxGx) maxGx = gx;
+    if (rx < minRx) minRx = rx;
+    if (rx > maxRx) maxRx = rx;
+  }
+  mouthMidGx = (minGx + maxGx) * 0.5;
+  mouthHalfW = Math.max(1e-4, (maxGx - minGx) * 0.5);
+  mouthMidStageX = (minRx + maxRx) * 0.5;
+}
+
 function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void {
   slot.spec = spec;
   slot.usingFull = false;
+  slot.hairLen = Math.max(0.08, (spec.box[3] ?? 1) - (spec.box[1] ?? 0));
+  if (slot.key === "eyeLash") buildEyeLashAux(spec);
+  else if (slot.key === "mouth") buildMouthAux(spec);
   const vc = spec.vertexCount;
   const ic = spec.indexCount;
   if (vc <= 0 || ic <= 0) {
@@ -197,12 +375,12 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
     f32[base + 2] = rv[i6 + 2]!;
     f32[base + 3] = rv[i6 + 3]!;
 
-    const fx = (rx - LATTICE_X0) * LATTICE_INV_X;
-    const fy = (ry - LATTICE_Y0) * LATTICE_INV_Y;
+    const fx = (rx - latticeX0) * latticeInvX;
+    const fy = (ry - latticeY0) * latticeInvY;
     const ix = fx < 0 ? 0 : fx >= 4 ? 3 : fx | 0;
     const iy = fy < 0 ? 0 : fy >= 4 ? 3 : fy | 0;
-    const tx = fx - ix;
-    const ty = fy - iy;
+    const tx = clamp(fx - ix, 0, 1);
+    const ty = clamp(fy - iy, 0, 1);
     const omx = 1.0 - tx;
     const omy = 1.0 - ty;
     cellIdx[i] = iy * LATTICE_N + ix;
@@ -244,6 +422,7 @@ function createMeshSlot(layerIdx: number): MeshBufferSlot {
     bytes: EMPTY_BYTES,
     fullBytes: null,
     f32: new Float32Array(0),
+    hairLen: 0.5,
     usingFull: false,
     nodeId: 0,
     texHandle: -1,
@@ -430,9 +609,13 @@ export function loadLive2DCharacterPack(
     if (typeof rosterMeta.count === "number") activeCharCount = Math.max(1, rosterMeta.count | 0);
   }
 
-  rebuildLatticeForRig(activeRig);
+  rebuildLatticeForRig(activeRig, activePack);
 
   const ui = getHostUi();
+  if (eyeBlinkNodeId > 0 && ui && typeof ui.setMesh === "function") {
+    ui.setMesh(eyeBlinkNodeId, -1, EMPTY_BYTES);
+    eyeBlinkCleared = true;
+  }
   for (let i = 0; i < LAYER_COUNT; i++) {
     const slot = slots[i]!;
     const layerSpec = pack.meshes[i]!;
@@ -542,7 +725,9 @@ export function resetLive2DEngine(): void {
   activeCharCount = 1;
   localCharGen = 0;
   lastSyncedCharGen = 0;
-  rebuildLatticeForRig(activeRig);
+  rebuildLatticeForRig(activeRig, activePack);
+  eyeBlinkNodeId = 0;
+  eyeBlinkCleared = true;
   for (let i = 0; i < LAYER_COUNT; i++) {
     const slot = slots[i]!;
     buildSlotGeometry(slot, activePack.meshes[i]!);
@@ -767,6 +952,10 @@ function ensureHostBindings(): void {
       }
       if (slot.nodeId > 0) found++;
     }
+    if (eyeBlinkNodeId <= 0) {
+      const bnid = __pui_findNodeByDebugName("mika-eyeBlink");
+      if (bnid > 0) eyeBlinkNodeId = bnid;
+    }
     if (found === LAYER_COUNT) {
       nodesBound = true;
     }
@@ -810,23 +999,29 @@ function submitMeshes(): void {
   const accEarSeamY = activeRig.accEarSeamY;
   const accAhogeSeamY = activeRig.accAhogeSeamY;
 
-  // Parent BodyDeformer -> Child NeckPivot (Cubism parent-child hierarchy)
-  // The torso pivots around the bottom waist (0.50, 1.00); the neck joint at
-  // (headCx, neckY) inherits the exact body displacement so head & neck never separate.
+  // Parent BodyDeformer -> Child NeckPivot (exact unified body transform!)
+  // The torso pivots around (headCx, 1.00); `neckAnchorW` is derived directly from
+  // the active body mesh's vertical span so head & neck share one exact formula!
   const baz = rig.bodyAngleZ * 0.11;
   const cosBZ = Math.cos(baz);
   const sinBZ = Math.sin(baz);
   const bodyShiftX = rig.bodyAngleX * 0.036;
   const bodyYShift = breathY * 1.15 + rig.bounceY * 0.45 + ay * 0.008;
-  // Exact position of neck anchor (headCx, neckY) after BodyDeformer
-  const neckAnchorW = 0.78;
+  const bodyBox = slots[1]!.spec.box;
+  const bodyTopY = bodyBox[1] ?? 0.62;
+  const bodyBotY = bodyBox[3] ?? 1.0;
+  const neckAnchorW = clamp(
+    1.0 - (neckY - bodyTopY) / Math.max(0.02, bodyBotY - bodyTopY),
+    0.0,
+    1.0,
+  );
   const neckRelY = neckY - 1.0;
   const neckDx = -neckRelY * sinBZ + bodyShiftX * neckAnchorW;
-  const neckDy = neckRelY * (cosBZ - 1.0) + bodyYShift * neckAnchorW + rig.bounceY * 0.55;
+  const neckDy =
+    neckRelY * (cosBZ - 1.0) * neckAnchorW + bodyYShift * neckAnchorW + rig.bounceY * 0.55;
 
-  // Cubism 5x5 Master Head Warp Deformer: project ONLY 25 control points once/frame
-  // (25 divisions total instead of 228!), already roll-rotated, neck-translated, and
-  // scaled by stagePx `S` so every vertex loop is pure zero-division multiply-adds!
+  // Cubism 5x5 Master Head Warp Deformer: project 25 control points once/frame,
+  // pinned strictly to the neck joint under yaw, pitch, AND roll!
   const yaw = ax * 0.36;   // ~±21° horizontal head turn
   const pitch = ay * 0.26; // ~±15° vertical head tilt
   const cosY = Math.cos(yaw);
@@ -840,6 +1035,17 @@ function submitMeshes(): void {
   const ryCosZ = headRy * cosZ;
   const rySinZ = headRy * sinZ;
 
+  // Exact neck-pivot projection so (headCx, neckY) stays fixed under any yaw/pitch
+  const neckUy = (neckY - headCy) / headRy;
+  const neckZ0 = 1.0 / (1.0 + 0.58 * neckUy * neckUy) - 0.42;
+  const neckX1 = neckZ0 * sinY;
+  const neckZ1 = neckZ0 * cosY;
+  const neckY2 = neckUy * cosP + neckZ1 * sinP;
+  const neckZ2 = -neckUy * sinP + neckZ1 * cosP;
+  const neckPersp = 1.0 / (1.0 - 0.11 * neckZ2);
+  const neckProjLx = neckX1 * headRx * neckPersp;
+  const neckProjLy = neckY2 * headRy * neckPersp;
+
   for (let c = 0; c < 25; c++) {
     const ux = LATTICE_UX[c]!;
     const uy = LATTICE_UY[c]!;
@@ -849,8 +1055,8 @@ function submitMeshes(): void {
     const y2 = uy * cosP + z1 * sinP;
     const z2 = -uy * sinP + z1 * cosP;
     const persp = 1.0 / (1.0 - 0.11 * z2);
-    const lx = x1 * headRx * persp;
-    const ly = headCy - neckY + y2 * headRy * persp;
+    const lx = x1 * headRx * persp - neckProjLx;
+    const ly = y2 * headRy * persp - neckProjLy;
     warpGridX[c] = (baseHeadX + (lx * cosZ - ly * sinZ)) * S;
     warpGridY[c] = (baseHeadY + (lx * sinZ + ly * cosZ)) * S;
   }
@@ -885,6 +1091,22 @@ function submitMeshes(): void {
   const hR1 = rig.hairR1 * (0.032 * S * sideSway);
   const hR2 = rig.hairR2 * (0.040 * S * sideSway);
   const bangsPx = rig.bangs * (0.026 * S * bangsSway);
+
+  // Detect independent single-eye wink when we have the companion `mika-eyeBlink` node
+  // and real closed-eye art (`texEyesBlink`), so the closed eye renders true closed eyelashes!
+  const leftClosedWink = !isHappy && !bothClosed && leftEO < 0.22;
+  const rightClosedWink = !isHappy && !bothClosed && rightEO < 0.22;
+  const singleEyeWink =
+    leftClosedWink !== rightClosedWink &&
+    eyeBlinkNodeId > 0 &&
+    texEyesBlink >= 0 &&
+    eyeLashLeftIdx.length > 0 &&
+    eyeLashRightIdx.length > 0 &&
+    eyeBlinkBytes.byteLength > 0;
+  if (!singleEyeWink && eyeBlinkNodeId > 0 && !eyeBlinkCleared) {
+    ui.setMesh(eyeBlinkNodeId, -1, EMPTY_BYTES);
+    eyeBlinkCleared = true;
+  }
 
   for (let sIdx = 0; sIdx < LAYER_COUNT; sIdx++) {
     const slot = slots[sIdx]!;
@@ -968,11 +1190,11 @@ function submitMeshes(): void {
         const rx = rv[i6]!;
         const ry = rv[i6 + 1]!;
         const anchor = 1.0 - rv[i6 + 5]!;
-        const bx = (rx - 0.5) * (1.0 + breathExpand * anchor);
+        const bx = (rx - headCx) * (1.0 + breathExpand * anchor);
         const by = ry - 1.0;
         const rotX = bx * cosBZ - by * sinBZ;
         const rotY = (bx * sinBZ + by * cosBZ - by) * anchor;
-        const nx = 0.5 + rotX + bodyShiftX * anchor;
+        const nx = headCx + rotX + bodyShiftX * anchor;
         const ny = anchor <= 0.01 ? 1.005 : ry + rotY + bodyYShift * anchor;
         const base = 2 + i * 4;
         f32[base] = nx * S + exPx;
@@ -990,7 +1212,7 @@ function submitMeshes(): void {
     else if (sIdx === 7) dz = 0.025;
     else if (sIdx === 8 || sIdx === 9) dz = 0.03;
     else if (sIdx === 10) dz = 0.075;
-    else if (sIdx === 11) dz = accStyle === ACC_STYLE_GLASSES ? 0.055 : -0.04;
+    else if (sIdx === 11) dz = activeRig.accDz;
 
     const layerOffX = dz * dzUnitX + explodeDx * S;
     const layerOffY = dz * dzUnitY;
@@ -1024,9 +1246,14 @@ function submitMeshes(): void {
           layerOffY;
       }
     } else if (sIdx === 0 || (sIdx >= 8 && sIdx <= 10)) {
-      // Fast Path B: Static-rest hair layers -> pre-baked 4-tap bilinear + S-curve tip spring!
+      // Fast Path B: Length-scaled hair layers -> pre-baked 4-tap bilinear +
+      // head-local S-curve spring with scalp root deadzone & upward arc-length lift!
       const cIdx = slot.cellIdx;
       const cW = slot.cellW;
+      const refLen = sIdx === 0 ? 0.88 : sIdx === 10 ? 0.46 : 0.60;
+      const lenScale = clamp(slot.hairLen / refLen, 0.28, 1.35);
+      const hairLenPx = slot.hairLen * S;
+      const invTwoL = 1.0 / (2.0 * hairLenPx + 12.0);
       for (let i = 0; i < vc; i++) {
         const c00 = cIdx[i]!;
         const c10 = c00 + 1;
@@ -1051,31 +1278,61 @@ function submitMeshes(): void {
           layerOffY;
         const i6 = i * 6;
         const gy = rv[i6 + 5]!;
-        const w2 = gy * gy;
+        // Keep scalp roots locked tightly to skull (no forehead/crown gap)
+        const t = gy <= 0.14 ? 0.0 : (gy - 0.14) / 0.86;
+        const t2 = t * t;
+        let localDx = 0.0;
         if (sIdx === 0) {
-          const bend = hB0 * gy + hB1 * w2 + hB2 * w2 * gy;
-          const absBend = bend < 0 ? -bend : bend;
-          px += bend + (rv[i6 + 4]! - 0.5) * hB2Spread * w2;
-          py += absBend * 0.11 * gy;
+          const bend = (hB0 * t + hB1 * t2 + hB2 * t2 * t) * lenScale;
+          localDx = bend + (rv[i6 + 4]! - 0.5) * hB2Spread * lenScale * t2;
         } else if (sIdx === 10) {
-          const flutter = bangsPx * w2;
-          px += flutter;
-          py += (flutter < 0 ? -flutter : flutter) * 0.06;
+          localDx = bangsPx * lenScale * t2;
         } else {
-          const bend =
-            sIdx === 8
-              ? hL0 * gy + hL1 * w2 + hL2 * w2 * gy
-              : hR0 * gy + hR1 * w2 + hR2 * w2 * gy;
-          px += bend;
-          py += (bend < 0 ? -bend : bend) * 0.12 * gy;
+          localDx =
+            (sIdx === 8
+              ? hL0 * t + hL1 * t2 + hL2 * t2 * t
+              : hR0 * t + hR1 * t2 + hR2 * t2 * t) * lenScale;
         }
+        // True circular arc-length conservation: lateral sway lifts tip UPWARD (negative Y)
+        let localDy = -(localDx * localDx) * invTwoL;
+        const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
+        if (localDy < -maxLift) localDy = -maxLift;
+        // Rotate hair sway into head-local roll frame (cosZ, sinZ)
+        px += localDx * cosZ - localDy * sinZ;
+        py += localDx * sinZ + localDy * cosZ;
         const base = 2 + i * 4;
         f32[base] = px;
         f32[base + 1] = py;
       }
     } else {
-      // Fast Path C: Morphing face/ear layers (eyeSclera, eyeIris, eyeLash, mouth, accessory)
-      // Local anatomical morph -> zero-division 5x5 lattice bilinear sample!
+      // Fast Path C: Morphing face/accessory layers (eyeSclera, eyeIris, eyeLash, mouth, accessory)
+      // Local anatomical morph -> zero-division dynamic 5x5 lattice bilinear sample!
+      const mouthScaleX = 1.0 - (mouthScaleY - 1.0) * 0.26 + mouthF * 0.06;
+      const accEarSpan = Math.max(0.08, accEarSeamY - (spec.box[1] ?? 0.05));
+      const accAhogeSpan = Math.max(0.05, accAhogeSeamY - (spec.box[1] ?? 0.03));
+      const maxGazeDx = 0.015 * eyeSpanX;
+      const maxGazeDy = 0.012 * eyeSpanY;
+
+      // Update eyeLash index slice when entering/exiting single-eye wink (zero alloc!)
+      if (sIdx === 6) {
+        const wantMode = singleEyeWink ? (leftClosedWink ? 2 : 1) : 0;
+        if (wantMode !== eyeLashActiveMode) {
+          eyeLashActiveMode = wantMode;
+          const srcIdx =
+            wantMode === 1
+              ? eyeLashLeftIdx
+              : wantMode === 2
+                ? eyeLashRightIdx
+                : spec.indices;
+          const subIc = srcIdx.length;
+          slot.dv.setUint16(2, subIc, true);
+          const idxBase = 8 + vc * 16;
+          for (let j = 0; j < subIc; j++) {
+            slot.dv.setUint16(idxBase + j * 2, srcIdx[j]!, true);
+          }
+        }
+      }
+
       for (let i = 0; i < vc; i++) {
         const i6 = i * 6;
         let rx = rv[i6]!;
@@ -1085,72 +1342,89 @@ function submitMeshes(): void {
 
         if (sIdx === 4) {
           const eo = gx < 0.5 ? leftEO : rightEO;
-          // Collapse fully closed eye (e.g. wink) to zero height so zero sclera pixels peek out!
-          const openScale = eo < 0.14 ? 0.0 : eo > 1.14 ? 1.14 : eo;
+          // Smooth continuous ramp to 0 before the 0.22 wink threshold (zero pop!)
+          const openScale = eo <= 0.16 ? 0.0 : eo > 1.14 ? 1.14 : (eo - 0.16) / 0.84;
           ry = eyeCenterY + (ry - eyeCenterY) * openScale;
         } else if (sIdx === 5) {
           const isLeft = gx < 0.5;
           const eo = isLeft ? leftEO : rightEO;
-          const openScale = eo < 0.14 ? 0.0 : eo > 1.12 ? 1.12 : eo;
-          const eyeXShift =
+          const openScale = eo <= 0.16 ? 0.0 : eo > 1.12 ? 1.12 : (eo - 0.16) / 0.84;
+          let eyeXShift =
             eyeBX * eyeSpanX * (eyeBX < 0 ? (isLeft ? 0.015 : 0.011) : isLeft ? 0.011 : 0.015);
-          const eyeYShift = eyeBY * eyeSpanY * (eyeBY < 0 ? 0.005 : 0.012);
+          let eyeYShift = eyeBY * eyeSpanY * (eyeBY < 0 ? 0.005 : 0.012);
+          // Elliptical sclera-boundary clamp: iris never escapes onto cheek skin!
+          const exn = eyeXShift / (maxGazeDx + 1e-5);
+          const eyn = eyeYShift / (maxGazeDy + 1e-5);
+          const r2 = exn * exn + eyn * eyn;
+          if (r2 > 1.0) {
+            const invR = 1.0 / Math.sqrt(r2);
+            eyeXShift *= invR;
+            eyeYShift *= invR;
+          }
           rx += eyeXShift;
           ry = irisCenterY + (ry - irisCenterY) * openScale + eyeYShift * (openScale < 1 ? openScale : 1);
         } else if (sIdx === 6) {
           if (!isHappy && !bothClosed) {
             const eo = gx < 0.5 ? leftEO : rightEO;
-            // Compress the entire eyeLash quad (upper + lower rim) symmetrically toward eyeCenterY
-            // as eo -> 0 so single-eye wink merges cleanly into a single closed eyelash arc with
-            // zero hanging lower-rim ring!
-            const lashScale = 0.13 + 0.87 * eo;
-            const closeDrop = (1.0 - eo) * 0.006;
-            ry = eyeCenterY + closeDrop + (ry - eyeCenterY) * lashScale;
-            if (eyeSm > 0.01 && eo > 0.3) {
-              const dL = gx < 0.25 ? 0.25 - gx : gx - 0.25;
-              const dR = gx < 0.75 ? 0.75 - gx : gx - 0.75;
-              ry -= (0.14 - (dL < dR ? dL : dR)) * 0.095 * eyeSm;
+            const archW = i < eyeLashArchW.length ? eyeLashArchW[i]! : 0.5;
+            const isTop = i < eyeLashIsTop.length ? eyeLashIsTop[i]! === 1 : gy < 0.5;
+            const closeT = clamp(1.0 - eo, 0.0, 1.0);
+            if (!singleEyeWink && eo < 0.22) {
+              // Fallback if `mika-eyeBlink` node absent: compress cleanly toward eyeCenterY
+              const lashScale = 0.12 + 0.88 * eo;
+              ry = eyeCenterY + (1.0 - eo) * 0.005 + (ry - eyeCenterY) * lashScale;
+            } else if (isTop) {
+              // True curved upper eyelid descent: arch center leads corners cleanly
+              const dropFactor = closeT * (0.72 + 0.28 * archW);
+              ry = ry + (eyeCenterY - ry) * dropFactor;
+            } else {
+              // Lower lid rises gently during blink, and arches upward at center for eyeSmile (`^`)
+              ry = ry + (eyeCenterY - ry) * (closeT * 0.18);
+              if (eyeSm > 0.01 && eo > 0.3) {
+                ry -= 0.014 * archW * eyeSm;
+              }
             }
           } else {
-            ry = eyeCenterY + (ry - eyeCenterY) * (isHappy ? 0.96 + eyeSm * 0.08 : 0.92);
+            ry = eyeCenterY + (ry - eyeCenterY) * (isHappy ? 0.96 + eyeSm * 0.08 : 0.96);
           }
         } else if (sIdx === 7) {
-          const cOff = gx < 0.5 ? 0.5 - gx : gx - 0.5;
-          ry = mouthCenterY + (ry - mouthCenterY) * mouthScaleY - mouthF * 0.015 * cOff;
+          // 3x2 curved mouth: area-preserving open + true corner smile/pout curvature
+          const uNorm = clamp((gx - mouthMidGx) / mouthHalfW, -1.0, 1.0);
+          const cornerW = uNorm * uNorm;
+          rx = mouthMidStageX + (rx - mouthMidStageX) * mouthScaleX;
+          ry = mouthCenterY + (ry - mouthCenterY) * mouthScaleY - mouthF * 0.013 * cornerW;
         } else {
-          // accessory morph dispatched by character's accStyle
+          // Accessory morph: strictly separates rigid vs flexible accessories!
           if (accStyle === ACC_STYLE_CAT_EARS_AHOGE || accStyle === ACC_STYLE_EARS_ONLY) {
             if (gx < accSplitL) {
-              const t = (accEarSeamY - ry) * 4.0;
-              const earTip = t < 0 ? 0 : t > 1 ? 1 : t;
+              const earTip = clamp((accEarSeamY - ry) / accEarSpan, 0.0, 1.0);
               rx -= earFoldC * 0.028 * earTip;
               ry += earFoldC * 0.036 * earTip;
             } else if (gx > accSplitR) {
-              const t = (accEarSeamY - ry) * 4.0;
-              const earTip = t < 0 ? 0 : t > 1 ? 1 : t;
+              const earTip = clamp((accEarSeamY - ry) / accEarSpan, 0.0, 1.0);
               rx += earFoldC * 0.028 * earTip;
               ry += earFoldC * 0.036 * earTip;
             } else if (accStyle === ACC_STYLE_CAT_EARS_AHOGE) {
-              const t = (accAhogeSeamY - ry) * 9.0909;
-              const ahogeTip = t < 0 ? 0 : t > 1 ? 1 : t;
+              const ahogeTip = clamp((accAhogeSeamY - ry) / accAhogeSpan, 0.0, 1.0);
               rx += ahogeVal * 0.045 * ahogeTip;
-              ry += absAhogeVal * 0.010 * ahogeTip;
+              ry -= absAhogeVal * 0.008 * ahogeTip;
             }
           } else if (accStyle === ACC_STYLE_HAT_RIGID) {
-            ry += rig.bounceY * 0.14 * (1.0 - gy);
+            // Rigid hat: uniform vertical bounce, ZERO parallelogram/squash shear!
+            ry += rig.bounceY * 0.032;
           } else if (accStyle === ACC_STYLE_HAIRPIN) {
-            const sway = ahogeVal * 0.018 * (1.0 - gy);
-            rx += sway;
+            // Rigid hairpin on front bangs: tiny uniform sway with bangs, ZERO shear!
+            rx += rig.bangs * 0.004 * bangsSway;
           }
           // ACC_STYLE_GLASSES & ACC_STYLE_NONE stay rigidly locked to head lattice
         }
 
-        const fx = (rx - LATTICE_X0) * LATTICE_INV_X;
-        const fy = (ry - LATTICE_Y0) * LATTICE_INV_Y;
+        const fx = (rx - latticeX0) * latticeInvX;
+        const fy = (ry - latticeY0) * latticeInvY;
         const ix = fx < 0 ? 0 : fx >= 4 ? 3 : fx | 0;
         const iy = fy < 0 ? 0 : fy >= 4 ? 3 : fy | 0;
-        const tx = fx - ix;
-        const ty = fy - iy;
+        const tx = clamp(fx - ix, 0, 1);
+        const ty = clamp(fy - iy, 0, 1);
         const omx = 1.0 - tx;
         const omy = 1.0 - ty;
         const w00 = omx * omy;
@@ -1175,10 +1449,80 @@ function submitMeshes(): void {
           warpGridY[c11]! * w11 +
           layerOffY;
       }
+
+      // Companion single-eye wink overlay: render the closed eye with REAL `texEyesBlink` art!
+      if (sIdx === 6 && singleEyeWink) {
+        const wantSide = leftClosedWink ? 1 : 2;
+        const sideIdx = wantSide === 1 ? eyeLashLeftIdx : eyeLashRightIdx;
+        const sideIc = sideIdx.length;
+        if (wantSide !== eyeBlinkActiveSide) {
+          eyeBlinkActiveSide = wantSide;
+          eyeBlinkDv.setUint16(2, sideIc, true);
+          const idxBase = 8 + vc * 16;
+          for (let j = 0; j < sideIc; j++) {
+            eyeBlinkDv.setUint16(idxBase + j * 2, sideIdx[j]!, true);
+          }
+        }
+        // Project rest closed-eye vertices cleanly through the head warp lattice
+        for (let i = 0; i < vc; i++) {
+          const i6 = i * 6;
+          const rx = rv[i6]!;
+          const ry = eyeCenterY + (rv[i6 + 1]! - eyeCenterY) * 0.96;
+          const fx = (rx - latticeX0) * latticeInvX;
+          const fy = (ry - latticeY0) * latticeInvY;
+          const ix = fx < 0 ? 0 : fx >= 4 ? 3 : fx | 0;
+          const iy = fy < 0 ? 0 : fy >= 4 ? 3 : fy | 0;
+          const tx = clamp(fx - ix, 0, 1);
+          const ty = clamp(fy - iy, 0, 1);
+          const omx = 1.0 - tx;
+          const omy = 1.0 - ty;
+          const w00 = omx * omy;
+          const w10 = tx * omy;
+          const w01 = omx * ty;
+          const w11 = tx * ty;
+          const c00 = iy * 5 + ix;
+          const c10 = c00 + 1;
+          const c01 = c00 + 5;
+          const c11 = c01 + 1;
+          const base = 2 + i * 4;
+          eyeBlinkF32[base] =
+            warpGridX[c00]! * w00 +
+            warpGridX[c10]! * w10 +
+            warpGridX[c01]! * w01 +
+            warpGridX[c11]! * w11 +
+            layerOffX;
+          eyeBlinkF32[base + 1] =
+            warpGridY[c00]! * w00 +
+            warpGridY[c10]! * w10 +
+            warpGridY[c01]! * w01 +
+            warpGridY[c11]! * w11 +
+            layerOffY;
+        }
+        const subByteLen = 8 + vc * 16 + sideIc * 2;
+        ui.setMesh(
+          eyeBlinkNodeId,
+          texEyesBlink,
+          subByteLen === eyeBlinkBytes.byteLength
+            ? eyeBlinkBytes
+            : eyeBlinkBytes.subarray(0, subByteLen),
+        );
+        eyeBlinkCleared = false;
+      }
     }
 
-    ui.setMesh(slot.nodeId, tex, slot.usingFull && slot.fullBytes ? slot.fullBytes : slot.bytes);
-    slot.cleared = false;
+    if (sIdx === 6 && singleEyeWink) {
+      const openIc = leftClosedWink ? eyeLashRightIdx.length : eyeLashLeftIdx.length;
+      const openByteLen = 8 + vc * 16 + openIc * 2;
+      ui.setMesh(
+        slot.nodeId,
+        tex,
+        openByteLen === slot.bytes.byteLength ? slot.bytes : slot.bytes.subarray(0, openByteLen),
+      );
+      slot.cleared = false;
+    } else {
+      ui.setMesh(slot.nodeId, tex, slot.usingFull && slot.fullBytes ? slot.fullBytes : slot.bytes);
+      slot.cleared = false;
+    }
 
     if (sIdx === 3 && typeof ui.setProp === "function") {
       const q = Math.round(clamp(rig.blush, 0, 1) * 20) / 20;
@@ -1230,12 +1574,10 @@ export function stepLive2DEngine(dtMs: number): void {
       const px = hwPointerX();
       const py = hwPointerY();
       if (!prevHwPointerDown) {
-        // Ignore touches starting inside the top status pill, bottom char switcher, drawer, or Tab5 right Studio panel
+        // Ignore touches starting inside the top status pill, drawer, or Tab5 right Studio panel
         const outsideStage =
           rig.drawerOpen ||
-          (rig.stagePx === 428 &&
-            ((py < 68 && px > 125 && px < 341) ||
-              (activeCharCount > 1 && py > 388 && px > 115 && px < 351))) ||
+          (rig.stagePx === 428 && py < 68 && px > 125 && px < 341) ||
           (rig.stagePx === 360 && px > 360);
         hwPointerBlocked = outsideStage;
       }

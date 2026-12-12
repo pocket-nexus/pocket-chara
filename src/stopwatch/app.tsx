@@ -87,36 +87,6 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
         <Text class="text-xs font-bold text-[#FF9EC0]">{exprLabel}</Text>
       </View>
 
-      {/* Circular-safe bottom 1-tap character switcher (visible when >1 character is loaded) */}
-      <Show when={m.charCount > 1 && !m.drawerOpen}>
-        <View
-          class="absolute left-[123px] top-[396px] w-[220px] h-[40px] rounded-[20px] bg-[#0C0E1CC8] border border-[#FFFFFF26] flex flex-row items-center justify-between px-1.5"
-          debugName="sw-char-bar"
-        >
-          <View
-            class="w-[46px] h-[32px] rounded-[16px] bg-[#1F2642] flex items-center justify-center"
-            debugName="sw-bar-prev"
-            onPress={() => switchCharacter(m, -1)}
-          >
-            <Text class="text-sm font-bold text-[#DCE4FF]">&lt;</Text>
-          </View>
-          <View
-            class="w-[112px] h-[32px] flex items-center justify-center"
-            debugName="sw-bar-name"
-            onPress={() => switchCharacter(m, 1)}
-          >
-            <Text class="text-xs font-bold text-white">{charHeader}</Text>
-          </View>
-          <View
-            class="w-[46px] h-[32px] rounded-[16px] bg-[#1F2642] flex items-center justify-center"
-            debugName="sw-bar-next"
-            onPress={() => switchCharacter(m, 1)}
-          >
-            <Text class="text-sm font-bold text-[#DCE4FF]">&gt;</Text>
-          </View>
-        </View>
-      </Show>
-
       {/* Circular-safe Translucent Controls Sheet (all buttons well inside 466px round bezel) */}
       <Show when={m.drawerOpen}>
         <View
