@@ -4,6 +4,12 @@ node_modules/
 
 # Build & deployment outputs
 dist/
+build*/
+programs/*/build*/
+programs/*/managed_components/
+programs/*/dependencies.lock
+programs/*/sdkconfig
+programs/*/sdkconfig.old
 *.tar.gz
 
 # Python & OS artifacts

@@ -206,8 +206,9 @@ static void scan_chars_locked(const char *prefer_id) {
         memcpy(ce->name, hdr + 40, 23);
         ce->name[23] = '\0';
         if (!ce->name[0])
-          strncpy(ce->name, ce->id, sizeof(ce->name) - 1);
-        strncpy(ce->file, ent->d_name, sizeof(ce->file) - 1);
+          memcpy(ce->name, ce->id, sizeof(ce->name));
+        snprintf(ce->file, sizeof(ce->file), "%.*s", (int)(sizeof(ce->file) - 1),
+                 ent->d_name);
         ce->bytes = (uint32_t)st.st_size;
       }
       closedir(dir);
@@ -700,8 +701,11 @@ static void start_ap(void) {
   }
 
   wifi_config_t ap_cfg = {0};
-  strncpy((char *)ap_cfg.ap.ssid, s_ap_ssid, sizeof(ap_cfg.ap.ssid) - 1);
-  ap_cfg.ap.ssid_len = (uint8_t)strlen(s_ap_ssid);
+  size_t ssid_len = strlen(s_ap_ssid);
+  if (ssid_len > sizeof(ap_cfg.ap.ssid))
+    ssid_len = sizeof(ap_cfg.ap.ssid);
+  memcpy(ap_cfg.ap.ssid, s_ap_ssid, ssid_len);
+  ap_cfg.ap.ssid_len = (uint8_t)ssid_len;
   ap_cfg.ap.max_connection = 4;
   ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
   ap_cfg.ap.channel = 1;

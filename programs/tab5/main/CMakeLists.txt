@@ -4,14 +4,23 @@ idf_component_register(
     SRCS
         "${UPSTREAM_TAB5_MAIN}/main.c"
         "${UPSTREAM_TAB5_MAIN}/services.c"
+        "${UPSTREAM_TAB5_MAIN}/sound.c"
     INCLUDE_DIRS "${UPSTREAM_TAB5_MAIN}"
     REQUIRES m5_pocket_app m5_bsp_tab5
     PRIV_REQUIRES
-        nvs_flash
+        esp_driver_dma
+        esp_driver_gpio
+        esp_lcd
+        esp_mm
         esp_timer
-        freertos
+        fatfs
+        heap
         log
-        heap)
+        vfs
+    EMBED_FILES
+        "${UPSTREAM_TAB5_MAIN}/../audio/startup_sfx.mp3"
+        "${UPSTREAM_TAB5_MAIN}/../audio/shutdown_sfx.mp3"
+        "${UPSTREAM_TAB5_MAIN}/../audio/canon_in_d.mp3")
 
 set(M5_POCKET_OXIDE_UI_ENTRY
     "${CMAKE_CURRENT_LIST_DIR}/../../../src/tab5/app.tsx"

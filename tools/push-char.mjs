@@ -134,6 +134,7 @@ function findIdfFatfsGen() {
   }
   const home = process.env.HOME || "";
   candidates.push(
+    path.join(home, "esp/esp-idf-v6.2/components/fatfs/wl_fatfsgen.py"),
     path.join(home, "esp/esp-idf/components/fatfs/wl_fatfsgen.py"),
     path.join(home, "esp/v5.4/esp-idf/components/fatfs/wl_fatfsgen.py"),
     path.join(home, "esp/v5.5/esp-idf/components/fatfs/wl_fatfsgen.py"),
