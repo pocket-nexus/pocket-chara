@@ -2,15 +2,17 @@ set(UPSTREAM_SW_MAIN "${CMAKE_CURRENT_LIST_DIR}/../../../vendor/m5stack-firmware
 
 idf_component_register(
     SRCS
-        "${UPSTREAM_SW_MAIN}/main.c"
+        "live2d_main.c"
+        "live2d_chars.c"
         "${UPSTREAM_SW_MAIN}/services.c"
         "${UPSTREAM_SW_MAIN}/spectrum.c"
         "${UPSTREAM_SW_MAIN}/badge.c"
-    INCLUDE_DIRS "${UPSTREAM_SW_MAIN}"
+    INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}" "${UPSTREAM_SW_MAIN}"
     REQUIRES m5_pocket_app m5_bsp_stopwatch
     PRIV_REQUIRES
         nvs_flash
         esp_timer
+        esp_rom
         freertos
         log
         heap
@@ -24,7 +26,9 @@ idf_component_register(
         lwip
         espressif__esp_jpeg
     EMBED_FILES "${UPSTREAM_SW_MAIN}/assets/boot_sfx.bin"
-    EMBED_TXTFILES "${UPSTREAM_SW_MAIN}/assets/badge_config_ap.html")
+    EMBED_TXTFILES
+        "${UPSTREAM_SW_MAIN}/assets/badge_config_ap.html"
+        "live2d_upload_ap.html")
 
 set(M5_POCKET_OXIDE_UI_ENTRY
     "${CMAKE_CURRENT_LIST_DIR}/../../../src/stopwatch/app.tsx"

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+  <title>M5Stack Live2D Characters</title>
+  <style>
+    :root { --bg:#0d101b; --card:#161b2e; --border:#273052; --text:#eef2ff; --muted:#97a5cf; --accent:#5b6cff; --danger:#e05672; --ok:#2d7a5e; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:18px; max-width:520px; margin-inline:auto; }
+    h1 { font-size:19px; margin:0 0 4px; }
+    p.sub { color:var(--muted); font-size:13px; margin:0 0 16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px; }
+    .drop { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; border:1.5px dashed var(--border); border-radius:12px; padding:22px 12px; text-align:center; cursor:pointer; }
+    .drop.over { border-color:var(--accent); background:rgba(91,108,255,.12); }
+    .status { font-size:13px; color:var(--muted); margin-top:10px; min-height:18px; }
+    .list { display:flex; flex-direction:column; gap:8px; }
+    .item { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-radius:10px; background:#1c223b; border:1px solid transparent; }
+    .item.active { border-color:var(--accent); background:rgba(91,108,255,.18); }
+    .meta { display:flex; flex-direction:column; gap:2px; }
+    .name { font-size:14px; font-weight:600; }
+    .info { font-size:12px; color:var(--muted); }
+    .actions { display:flex; gap:6px; }
+    button { border:0; border-radius:8px; padding:7px 11px; font-size:12.5px; font-weight:600; cursor:pointer; color:#fff; background:var(--accent); }
+    button.sec { background:#273052; }
+    button.del { background:var(--danger); }
+    button.done { width:100%; background:var(--ok); padding:10px; font-size:14px; }
+  </style>
+</head>
+<body>
+  <h1>Pocket Live2D Character Manager</h1>
+  <p class="sub">Upload .l2d.pak files (~300 KiB each) to your M5Stack device.</p>
+
+  <div class="card">
+    <label id="drop" class="drop" for="file">
+      <input id="file" type="file" accept=".pak,.l2d.pak" hidden />
+      <strong>Tap or drop a .l2d.pak file</strong>
+      <span style="font-size:12px;color:var(--muted)">Max 1.8 MiB · Validated with L2DP CRC-32</span>
+    </label>
+    <div id="status" class="status">Ready.</div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <strong style="font-size:14px">Installed Characters</strong>
+      <span id="storage" style="font-size:12px;color:var(--muted)"></span>
+    </div>
+    <div id="list" class="list"></div>
+  </div>
+
+  <button id="done" class="done" type="button">Done (Close Wi-Fi AP &amp; Return to Live2D)</button>
+
+  <script>
+    const statusEl = document.getElementById("status");
+    const listEl = document.getElementById("list");
+    const storageEl = document.getElementById("storage");
+    const fileEl = document.getElementById("file");
+    const dropEl = document.getElementById("drop");
+
+    async function refresh() {
+      try {
+        const res = await fetch("/api/chars");
+        const data = await res.json();
+        storageEl.textContent = `${data.chars.length} / ${data.maxChars} slots`;
+        listEl.innerHTML = "";
+        data.chars.forEach((c) => {
+          const row = document.createElement("div");
+          row.className = "item" + (c.index === data.active ? " active" : "");
+          const sizeTxt = c.builtin ? "Built-in default" : `${(c.bytes / 1024).toFixed(1)} KiB`;
+          row.innerHTML = `<div class="meta"><span class="name">${c.name}</span><span class="info">${c.id} · ${sizeTxt}</span></div>`;
+          const act = document.createElement("div");
+          act.className = "actions";
+          if (c.index !== data.active) {
+            const b = document.createElement("button");
+            b.textContent = "Use";
+            b.onclick = async () => {
+              await fetch(`/api/select?index=${c.index}`, { method: "POST" });
+              statusEl.textContent = `Switched to ${c.name}.`;
+              refresh();
+            };
+            act.appendChild(b);
+          }
+          if (!c.builtin) {
+            const d = document.createElement("button");
+            d.className = "del";
+            d.textContent = "Delete";
+            d.onclick = async () => {
+              await fetch(`/api/delete?file=${encodeURIComponent(c.file)}`, { method: "POST" });
+              statusEl.textContent = `Deleted ${c.name}.`;
+              refresh();
+            };
+            act.appendChild(d);
+          }
+          row.appendChild(act);
+          listEl.appendChild(row);
+        });
+      } catch (e) {
+        statusEl.textContent = "Unable to reach device: " + e.message;
+      }
+    }
+
+    async function uploadFile(f) {
+      if (!f) return;
+      statusEl.textContent = `Uploading ${f.name} (${(f.size / 1024).toFixed(1)} KiB)...`;
+      try {
+        const buf = await f.arrayBuffer();
+        const safe = f.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const res = await fetch(`/api/upload?file=${encodeURIComponent(safe)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: buf,
+        });
+        const txt = await res.text();
+        if (!res.ok) throw new Error(txt || res.statusText);
+        statusEl.textContent = `Uploaded ${f.name} successfully!`;
+        await refresh();
+      } catch (e) {
+        statusEl.textContent = "Upload failed: " + e.message;
+      }
+    }
+
+    fileEl.onchange = () => { uploadFile(fileEl.files[0]); fileEl.value = ""; };
+    dropEl.ondragover = (e) => { e.preventDefault(); dropEl.classList.add("over"); };
+    dropEl.ondragleave = () => dropEl.classList.remove("over");
+    dropEl.ondrop = (e) => { e.preventDefault(); dropEl.classList.remove("over"); uploadFile(e.dataTransfer.files[0]); };
+    document.getElementById("done").onclick = async () => {
+      statusEl.textContent = "Closing AP...";
+      try { await fetch("/api/close", { method: "POST" }); } catch {}
+      statusEl.textContent = "Wi-Fi AP closed. Enjoy your character on M5Stack!";
+    };
+    refresh();
+  </script>
+</body>
+</html>

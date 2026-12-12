@@ -12,8 +12,12 @@
 import { tx, type Focus } from "perceus-ui";
 import {
   configureLive2DStage,
+  consumeLive2DCharacterDirty,
   consumeLive2DHudDirty,
   cycleLive2DMoodCode,
+  getActiveLive2DCharacterCount,
+  getActiveLive2DCharacterIndex,
+  getActiveLive2DCharacterName,
   getLive2DMoodCode,
   live2DQuickTap,
   live2DTouchEnd,
@@ -31,6 +35,10 @@ import {
 import {
   bootLive2DTextures,
   hwBatteryPct,
+  hwCharApActive,
+  hwCharApSsid,
+  hwCharApUrl,
+  hwCharRequest,
   hwCharging,
   hwHour,
   hwMinute,
@@ -42,6 +50,12 @@ export type StageTheme = "midnight" | "sakura" | "ocean";
 
 export interface Live2DAppModel {
   device: DeviceKind;
+  charName: string;
+  charIndex: number;
+  charCount: number;
+  charApActive: boolean;
+  charApSsid: string;
+  charApUrl: string;
   mood: Live2DMood;
   theme: StageTheme;
   explodeOn: boolean;
@@ -64,6 +78,12 @@ export function createInitialModel(device: DeviceKind): Live2DAppModel {
   }
   return {
     device,
+    charName: `${getActiveLive2DCharacterName()}`,
+    charIndex: getActiveLive2DCharacterIndex() | 0,
+    charCount: getActiveLive2DCharacterCount() | 0,
+    charApActive: false,
+    charApSsid: "",
+    charApUrl: "http://192.168.4.1",
     mood: "calm",
     theme: "midnight",
     explodeOn: false,
@@ -100,6 +120,12 @@ const syncMoodOnly = tx((m: Live2DAppModel, moodCode: number) => {
   m.mood = moodFromCode(moodCode);
 });
 
+const syncCharacterMeta = tx((m: Live2DAppModel, name: string, index: number, count: number) => {
+  if (m.charName !== name) m.charName = name;
+  if (m.charIndex !== index) m.charIndex = index;
+  if (m.charCount !== count) m.charCount = count;
+});
+
 /**
  * 60 Hz frame step: runs the zero-alloc Live2D ArtMesh engine and submits
  * deformed vertices via PocketJS `OP.setMesh`.
@@ -109,6 +135,14 @@ export function stepAppFrame(m: Focus<Live2DAppModel>, dtMs: number): void {
   if (consumeLive2DHudDirty()) {
     syncMoodOnly(m, getLive2DMoodCode() | 0);
   }
+  if (consumeLive2DCharacterDirty()) {
+    syncCharacterMeta(
+      m,
+      `${getActiveLive2DCharacterName()}`,
+      getActiveLive2DCharacterIndex() | 0,
+      getActiveLive2DCharacterCount() | 0,
+    );
+  }
 }
 
 export const syncClockBattery = tx((m: Live2DAppModel) => {
@@ -117,10 +151,26 @@ export const syncClockBattery = tx((m: Live2DAppModel) => {
   const min = hwMinute() | 0;
   const bat = hwBatteryPct() | 0;
   const chg = Boolean(hwCharging());
+  const apActive = Boolean(hwCharApActive());
+  const apSsid = `${hwCharApSsid()}`;
+  const apUrl = `${hwCharApUrl()}`;
   if (m.hour !== h) m.hour = h;
   if (m.minute !== min) m.minute = min;
   if (m.batteryPct !== bat) m.batteryPct = bat;
   if (m.charging !== chg) m.charging = chg;
+  if (m.charApActive !== apActive) m.charApActive = apActive;
+  if (m.charApSsid !== apSsid) m.charApSsid = apSsid;
+  if (m.charApUrl !== apUrl) m.charApUrl = apUrl;
+});
+
+export function switchCharacter(dir: number): void {
+  hwCharRequest(dir >= 0 ? "char next" : "char prev");
+}
+
+export const toggleCharUploadAp = tx((m: Live2DAppModel) => {
+  const next = !m.charApActive;
+  m.charApActive = next;
+  hwCharRequest(next ? "char ap_start" : "char ap_stop");
 });
 
 export const selectMood = tx((m: Live2DAppModel, mood: Live2DMood) => {

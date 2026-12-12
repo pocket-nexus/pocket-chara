@@ -1,62 +1,101 @@
 #!/usr/bin/env node
 /**
- * Nano Banana 3 (`gemini-nano-banana-3`) Live2D Layered Character Generator & Decomposer.
+ * Nano Banana 3 (`gemini-nano-banana-3` / Gemini Image) Live2D Anime Humanoid
+ * Generator, Parallel Layer Decomposer & Vision Auto-Rigger.
  *
- * Generates a Live2D-ready anime bust portrait and decomposes it into isolated
- * structural layers (back hair, torso/outfit, head base, front bangs, side locks,
- * ears/accessories, eye expressions) ready for `tools/bake-character.py` -> PocketJS `.pak`.
+ * Supports:
+ *   - Text-to-character (`--prompt "..."`) or existing anime portrait (`--master img.png`)
+ *   - `--normalize-master` to reframe an existing OC portrait to centered front-facing 1:1
+ *   - `--master-only` to inspect/approve the master portrait before decomposing
+ *   - `--only hair_front,head_base` to re-roll individual layers during QA
+ *   - `--chroma auto|green|magenta|cyan` (auto-avoids green screen on green-haired characters)
+ *   - `--no-accessory` / `--no-hair-back` for short-haired or accessory-free characters
+ *   - `--concurrency 4` parallel decomposition (~4x faster)
+ *   - `--detect-rig` optional Gemini Vision JSON auto-anchor detection -> `<name>_rig.json`
  *
  * Usage:
- *   GEMINI_API_KEY=... node tools/nano-banana-decompose.mjs \
- *     --name mika \
- *     --prompt "Silver-lavender hair cyber-sailor anime girl with cat-ear headband" \
- *     [--master path/to/existing.png] \
- *     [--model gemini-nano-banana-3]
+ *   GEMINI_API_KEY=... bun run decompose -- \
+ *     --name sora \
+ *     --prompt "Cyberpunk anime boy with short indigo hair, crimson eyes, white tech collar"
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const DEFAULT_MODEL = process.env.NANO_BANANA_MODEL || "gemini-nano-banana-3";
+const DEFAULT_VISION_MODEL = process.env.GEMINI_VISION_MODEL || "gemini-2.5-flash";
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
-const LAYER_PROMPTS = [
-  {
-    id: "hair_back",
-    prompt:
-      "Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the back hair behind the head and shoulders on a pure flat #00FF00 chromakey green background. Completely remove the body, neck, face, front bangs, side locks, and headband, and cleanly inpaint the hidden inner back hair area so it forms one continuous piece at the exact same pixel position and scale.",
-  },
-  {
-    id: "body",
-    prompt:
-      "Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the neck, shoulders, collar, ribbon, and upper torso clothing on a pure flat #00FF00 chromakey green background. Completely remove the head, face, hair, and headband, and smoothly inpaint the top of the neck at the exact same pixel position and scale.",
-  },
-  {
-    id: "head_base",
-    prompt:
-      "Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the clean head silhouette, anime ears, bare forehead, skin face, subtle eyebrows, and nose on a pure flat #00FF00 chromakey green background. Completely remove the front hair bangs, side hair locks, back hair, headband, body, eyes, and mouth (cleanly inpainting smooth skin where eyes, mouth, and bangs sat) at the exact same pixel position and scale.",
-  },
-  {
-    id: "hair_front",
-    prompt:
-      "Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the front forehead bangs/fringe hair strands on a pure flat #00FF00 chromakey green background. Remove everything else (face, eyes, body, back hair, side locks, headband) at the exact same pixel position and scale.",
-  },
-  {
-    id: "hair_left",
-    prompt:
-      "Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the viewer's left-side hanging hair lock framing the left cheek on a pure flat #00FF00 chromakey green background. Remove everything else at the exact same pixel position and scale.",
-  },
-  {
-    id: "hair_right",
-    prompt:
-      "Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the viewer's right-side hanging hair lock framing the right cheek on a pure flat #00FF00 chromakey green background. Remove everything else at the exact same pixel position and scale.",
-  },
-  {
-    id: "accessory",
-    prompt:
-      "Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the top headwear (cat-ear headband / hair clips) and the playful top ahoge strand on a pure flat #00FF00 chromakey green background. Remove everything else at the exact same pixel position and scale.",
-  },
-];
+const CHROMA_SPECS = {
+  green: { hex: "#00FF00", desc: "pure flat solid #00FF00 chromakey green" },
+  magenta: { hex: "#FF00FF", desc: "pure flat solid #FF00FF chromakey magenta" },
+  cyan: { hex: "#00FFFF", desc: "pure flat solid #00FFFF chromakey cyan" },
+};
+
+function chooseChroma(requested, prompt) {
+  if (requested && requested !== "auto" && CHROMA_SPECS[requested]) {
+    return requested;
+  }
+  const p = (prompt || "").toLowerCase();
+  if (/\b(green|emerald|mint|teal|sage|jade|olive|lime|miku|forest|leaf)\b|绿|翠|薄荷|青/.test(p)) {
+    return "magenta";
+  }
+  return "green";
+}
+
+function mimeForPath(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
+  return "image/png";
+}
+
+function buildLayerPrompts(chromaDesc) {
+  return [
+    {
+      id: "hair_back",
+      optional: true,
+      prompt:
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the back hair behind the head and shoulders on a ${chromaDesc} background. Completely remove the body, neck, face, front bangs, side locks, and headwear/accessories, and cleanly inpaint the hidden inner back hair area so it forms one continuous piece at the exact same pixel position and scale.`,
+    },
+    {
+      id: "body",
+      optional: false,
+      prompt:
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the neck, shoulders, collar, ribbon/tie, and upper torso clothing on a ${chromaDesc} background. Completely remove the head, face, hair, and accessories, and smoothly inpaint the top of the neck at the exact same pixel position and scale.`,
+    },
+    {
+      id: "head_base",
+      optional: false,
+      prompt:
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the clean head silhouette, anime ears, bare forehead, smooth skin face, subtle eyebrows, and nose on a ${chromaDesc} background. Completely remove the front hair bangs, side hair locks, back hair, headwear/glasses/accessories, body, eyes, and mouth (cleanly inpainting smooth uniform skin where eyes, mouth, and bangs sat) at the exact same pixel position and scale.`,
+    },
+    {
+      id: "hair_front",
+      optional: false,
+      prompt:
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the front forehead bangs/fringe hair strands on a ${chromaDesc} background. Remove everything else (face, eyes, body, back hair, side locks, accessories) at the exact same pixel position and scale.`,
+    },
+    {
+      id: "hair_sides",
+      optional: false,
+      prompt:
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the left-side and right-side hanging hair locks framing both cheeks on a ${chromaDesc} background. Remove everything else (face, eyes, front bangs, back hair, body, accessories) at the exact same pixel position and scale.`,
+    },
+    {
+      id: "accessory",
+      optional: true,
+      prompt:
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the headwear, hair accessories, glasses, animal ears, or top ahoge strand on a ${chromaDesc} background. Remove everything else (face, body, hair) at the exact same pixel position and scale.`,
+    },
+    {
+      id: "expr_happy",
+      optional: true,
+      prompt:
+        `Live2D expression sheet variant. From this exact anime character portrait, keep the head, hair, body, pose, framing, and ${chromaDesc} background 100% pixel-identical, and ONLY change the eyes to cheerful curved closed smiling eyes (^_^) and the mouth to a bright happy open smile at the exact same pixel position.`,
+    },
+  ];
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -64,7 +103,16 @@ function parseArgs(argv) {
     prompt:
       "Cheerful original anime girl companion, pearl-silver hair with lavender shadows, sapphire-violet eyes, midnight-navy and white cyber-sailor collar with coral-pink ribbon tie, cat-ear headband",
     master: null,
+    normalizeMaster: false,
+    masterOnly: false,
+    only: null,
+    chroma: "auto",
+    noAccessory: false,
+    noHairBack: false,
+    detectRig: false,
+    concurrency: 4,
     model: DEFAULT_MODEL,
+    visionModel: DEFAULT_VISION_MODEL,
     outDir: null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -72,22 +120,32 @@ function parseArgs(argv) {
     if (a === "--name") opts.name = argv[++i];
     else if (a === "--prompt") opts.prompt = argv[++i];
     else if (a === "--master") opts.master = argv[++i];
+    else if (a === "--normalize-master") opts.normalizeMaster = true;
+    else if (a === "--master-only") opts.masterOnly = true;
+    else if (a === "--only") opts.only = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
+    else if (a === "--chroma") opts.chroma = argv[++i];
+    else if (a === "--no-accessory") opts.noAccessory = true;
+    else if (a === "--no-hair-back") opts.noHairBack = true;
+    else if (a === "--detect-rig") opts.detectRig = true;
+    else if (a === "--concurrency") opts.concurrency = Math.max(1, Number(argv[++i]) || 4);
     else if (a === "--model") opts.model = argv[++i];
+    else if (a === "--vision-model") opts.visionModel = argv[++i];
     else if (a === "--out") opts.outDir = argv[++i];
   }
+  opts.name = opts.name.trim().toLowerCase();
   if (!opts.outDir) {
     opts.outDir = path.resolve("assets/raw", opts.name);
   }
   return opts;
 }
 
-async function callNanoBanana({ apiKey, model, textPrompt, inputImagePath }) {
+async function callNanoBananaImage({ apiKey, model, textPrompt, inputImagePath }) {
   const parts = [];
   if (inputImagePath) {
     const b64 = readFileSync(inputImagePath).toString("base64");
     parts.push({
       inlineData: {
-        mimeType: "image/png",
+        mimeType: mimeForPath(inputImagePath),
         data: b64,
       },
     });
@@ -123,48 +181,158 @@ async function callNanoBanana({ apiKey, model, textPrompt, inputImagePath }) {
   throw new Error(`Nano Banana API returned no image payload for prompt: ${textPrompt.slice(0, 80)}`);
 }
 
+async function detectRigWithVision({ apiKey, model, masterPath }) {
+  const b64 = readFileSync(masterPath).toString("base64");
+  const prompt =
+    "Analyze this front-facing 1:1 anime bust portrait for Live2D rigging. " +
+    "Return ONLY valid JSON with normalized [0..1] coordinates: " +
+    '{"headCx":0.5,"headCy":0.46,"headRx":0.22,"headRy":0.25,"neckY":0.70,' +
+    '"eyeBox":[x0,y0,x1,y1],"mouthBox":[x0,y0,x1,y1],"blushBox":[x0,y0,x1,y1],' +
+    '"accStyle":"none|cat_ears_ahoge|ears_only|hat_rigid|glasses|hairpin",' +
+    '"hairBackSway":0.0..1.2,"hairSideSway":0.0..1.2,"bangsSway":0.5..1.2}. ' +
+    "eyeBox must tightly wrap both open eyes horizontally and vertically with slight margin. " +
+    "mouthBox must tightly wrap the mouth. blushBox sits under the eyes across both cheeks.";
+
+  const url = `${API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { inlineData: { mimeType: mimeForPath(masterPath), data: b64 } },
+            { text: prompt },
+          ],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: "application/json",
+      },
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Vision rig detection error (${res.status}): ${body.slice(0, 300)}`);
+  }
+  const json = await res.json();
+  const txt = json.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  const match = txt.match(/\{[\s\S]*\}/);
+  if (!match) {
+    throw new Error(`Vision rig detection returned non-JSON: ${txt.slice(0, 200)}`);
+  }
+  return JSON.parse(match[0]);
+}
+
+async function runPool(items, concurrency, worker) {
+  let next = 0;
+  const results = new Array(items.length);
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++;
+      results[idx] = await worker(items[idx], idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!apiKey) {
     console.error("Missing GEMINI_API_KEY (or GOOGLE_API_KEY) environment variable.");
-    console.error("Example: GEMINI_API_KEY=... bun run decompose -- --name mika");
+    console.error("Example: GEMINI_API_KEY=... bun run decompose -- --name sora --prompt \"...\"");
     process.exit(1);
   }
 
+  const chromaName = chooseChroma(opts.chroma, opts.prompt);
+  const chroma = CHROMA_SPECS[chromaName];
   mkdirSync(opts.outDir, { recursive: true });
-  const masterPath = opts.master
-    ? path.resolve(opts.master)
-    : path.join(opts.outDir, `${opts.name}_master.png`);
 
-  if (!existsSync(masterPath)) {
-    console.log(`[1/${LAYER_PROMPTS.length + 1}] Generating master Live2D portrait via ${opts.model}...`);
+  const masterOutPath = path.join(opts.outDir, `${opts.name}_master.png`);
+  let masterPath = opts.master ? path.resolve(opts.master) : masterOutPath;
+
+  if (opts.master && opts.normalizeMaster) {
+    console.log(`[master] Normalizing input portrait to Live2D front-facing bust on ${chroma.hex}...`);
+    const normPrompt =
+      `Convert this anime character into a Live2D-ready symmetrical front-facing bust-up portrait, ` +
+      `centered in a 1:1 square frame with clean margins around the head and shoulders, neutral calm expression, ` +
+      `preserving the exact hair, eyes, outfit, and art style. Background must be 100% ${chroma.desc} with zero shadows or gradients.`;
+    const png = await callNanoBananaImage({
+      apiKey,
+      model: opts.model,
+      textPrompt: normPrompt,
+      inputImagePath: masterPath,
+    });
+    writeFileSync(masterOutPath, png);
+    masterPath = masterOutPath;
+    console.log(`  -> Saved normalized master: ${masterOutPath}`);
+  } else if (!existsSync(masterPath)) {
+    console.log(`[master] Generating Live2D portrait via ${opts.model} (chroma=${chromaName} ${chroma.hex})...`);
+    const avoidColor = chromaName === "green" ? "GREEN" : chromaName === "magenta" ? "BRIGHT MAGENTA" : "BRIGHT CYAN";
     const masterPrompt =
       `Live2D-ready anime character bust-up portrait, symmetrical front-facing neutral pose, centered in 1:1 square frame with clean margins. ` +
-      `Character: ${opts.prompt}. STRICTLY NO GREEN colors on the character. ` +
-      `100% pure flat solid #00FF00 chromakey green background with zero shadows or gradients.`;
-    const png = await callNanoBanana({ apiKey, model: opts.model, textPrompt: masterPrompt });
-    writeFileSync(masterPath, png);
-    console.log(`  -> Saved ${masterPath}`);
+      `Character: ${opts.prompt}. STRICTLY NO ${avoidColor} background bleed on the character edges. ` +
+      `100% ${chroma.desc} background with zero shadows or gradients.`;
+    const png = await callNanoBananaImage({ apiKey, model: opts.model, textPrompt: masterPrompt });
+    writeFileSync(masterOutPath, png);
+    masterPath = masterOutPath;
+    console.log(`  -> Saved ${masterOutPath}`);
   } else {
-    console.log(`Using existing master portrait: ${masterPath}`);
+    console.log(`[master] Using existing master portrait: ${masterPath}`);
+    if (masterPath !== masterOutPath && !existsSync(masterOutPath)) {
+      writeFileSync(masterOutPath, readFileSync(masterPath));
+    }
   }
 
-  for (let i = 0; i < LAYER_PROMPTS.length; i++) {
-    const layer = LAYER_PROMPTS[i];
+  if (opts.detectRig) {
+    console.log(`[rig] Detecting head/eye/mouth/accessory anchors via ${opts.visionModel}...`);
+    try {
+      const rig = await detectRigWithVision({ apiKey, model: opts.visionModel, masterPath });
+      const rigPath = path.join(opts.outDir, `${opts.name}_rig.json`);
+      writeFileSync(rigPath, JSON.stringify(rig, null, 2) + "\n");
+      console.log(`  -> Saved auto-rig anchors: ${rigPath}`);
+    } catch (err) {
+      console.warn(`  ! Vision rig detection skipped (${err.message}); baker will auto-estimate from alpha masks.`);
+    }
+  }
+
+  if (opts.masterOnly) {
+    console.log("\nMaster portrait ready! Inspect it and re-run without --master-only to decompose layers.");
+    return;
+  }
+
+  let layers = buildLayerPrompts(chroma.desc);
+  if (opts.noAccessory) layers = layers.filter((l) => l.id !== "accessory");
+  if (opts.noHairBack) layers = layers.filter((l) => l.id !== "hair_back");
+  if (opts.only && opts.only.length > 0) {
+    const set = new Set(opts.only);
+    layers = layers.filter((l) => set.has(l.id));
+  }
+
+  console.log(
+    `\nDecomposing ${layers.length} layers in parallel (concurrency=${opts.concurrency}, chroma=${chromaName})...`,
+  );
+
+  await runPool(layers, opts.concurrency, async (layer, idx) => {
     const outFile = path.join(opts.outDir, `${opts.name}_${layer.id}.png`);
-    console.log(`[${i + 2}/${LAYER_PROMPTS.length + 1}] Decomposing layer "${layer.id}" via ${opts.model}...`);
-    const png = await callNanoBanana({
+    console.log(`  [${idx + 1}/${layers.length}] Generating "${layer.id}"...`);
+    const png = await callNanoBananaImage({
       apiKey,
       model: opts.model,
       textPrompt: layer.prompt,
       inputImagePath: masterPath,
     });
     writeFileSync(outFile, png);
-    console.log(`  -> Saved ${outFile}`);
-  }
+    console.log(`  [${idx + 1}/${layers.length}] Saved ${outFile}`);
+  });
 
-  console.log(`\nDone! Next run:\n  python3 tools/bake-character.py --raw-dir ${opts.outDir} --name ${opts.name}`);
+  console.log(`\nDone! Next bake & pack into .l2d.pak:`);
+  console.log(
+    `  python3 tools/bake-live2d-mesh.py --raw-dir "${opts.outDir}" --name "${opts.name}" --out-dir "assets/characters/${opts.name}" --chroma "${chromaName}"`,
+  );
 }
 
 main().catch((err) => {

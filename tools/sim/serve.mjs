@@ -41,9 +41,46 @@ const MIME = {
   ".wasm": "application/wasm",
   ".json": "application/json; charset=utf-8",
   ".oxc": "application/octet-stream",
+  ".pak": "application/octet-stream",
   ".png": "image/png",
   ".svg": "image/svg+xml",
 };
+
+const CHARS_ROOT = path.join(ROOT, "assets/characters");
+
+function listAvailableCharacters() {
+  const out = [];
+  if (!existsSync(CHARS_ROOT)) return out;
+  for (const slug of readdirSync(CHARS_ROOT).sort()) {
+    const dir = path.join(CHARS_ROOT, slug);
+    if (!statSync(dir).isDirectory()) continue;
+    const swPak = path.join(dir, `${slug}-stopwatch.l2d.pak`);
+    const t5Pak = path.join(dir, `${slug}-tab5.l2d.pak`);
+    const metaPath = path.join(dir, "character.json");
+    const gridPath = path.join(dir, "preview_layers_grid.png");
+    if (!existsSync(swPak) && !existsSync(t5Pak)) continue;
+    let name = slug;
+    let metrics = null;
+    if (existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+        if (meta.name) name = meta.name;
+        if (meta.metrics) metrics = meta.metrics;
+      } catch {
+        // ignore malformed character.json
+      }
+    }
+    out.push({
+      id: slug,
+      name,
+      stopwatchPak: existsSync(swPak) ? `/characters/${slug}/${slug}-stopwatch.l2d.pak` : null,
+      tab5Pak: existsSync(t5Pak) ? `/characters/${slug}/${slug}-tab5.l2d.pak` : null,
+      previewGrid: existsSync(gridPath) ? `/characters/${slug}/preview_layers_grid.png` : null,
+      metrics,
+    });
+  }
+  return out;
+}
 
 function fnv1a32(str) {
   let h = 0x811c9dc5;
@@ -150,16 +187,35 @@ function build() {
 function startServer(opts) {
   const outRes = path.resolve(OUT_DIR);
   const imgRes = path.resolve(IMAGES_DIR);
+  const charsRes = path.resolve(CHARS_ROOT);
 
   const server = http.createServer((req, res) => {
     const u = new URL(req.url ?? "/", `http://${opts.host}:${opts.port}`);
     let pathname = decodeURIComponent(u.pathname);
     if (pathname === "/") pathname = "/index.html";
 
+    if (pathname === "/api/characters") {
+      const payload = Buffer.from(JSON.stringify({ characters: listAvailableCharacters() }), "utf8");
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": String(payload.byteLength),
+        "Cache-Control": "no-store",
+      });
+      res.end(payload);
+      return;
+    }
+
     let filePath;
     if (pathname.startsWith("/images/")) {
       filePath = path.resolve(imgRes, pathname.slice("/images/".length));
       if (!filePath.startsWith(imgRes + path.sep)) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+    } else if (pathname.startsWith("/characters/")) {
+      filePath = path.resolve(charsRes, pathname.slice("/characters/".length));
+      if (!filePath.startsWith(charsRes + path.sep)) {
         res.writeHead(403);
         res.end("Forbidden");
         return;

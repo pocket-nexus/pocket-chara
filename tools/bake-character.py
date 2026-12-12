@@ -13,6 +13,7 @@ Outputs:
 """
 
 import argparse
+from collections import deque
 import json
 import math
 import os
@@ -22,42 +23,185 @@ from PIL import Image, ImageDraw, ImageFilter
 STAGE_PX = 352  # Shared logical stage size for both StopWatch & Tab5
 
 
-def chromakey_despill(img_rgb: Image.Image) -> Image.Image:
-    """Remove #00FF00 chromakey green with smooth anti-aliased alpha & full green despill."""
-    rgba = img_rgb.convert("RGBA")
-    w, h = rgba.size
-    src = rgba.load()
+def detect_chroma_key(img_rgb: Image.Image) -> tuple[tuple[int, int, int], str]:
+    """Sample image border corners to auto-detect chromakey background (green, magenta, cyan, or custom)."""
+    rgb = img_rgb.convert("RGB")
+    w, h = rgb.size
+    px = rgb.load()
+    samples = []
+    for y in (0, 2, h - 3, h - 1):
+        for x in (0, 2, w // 4, (3 * w) // 4, w - 3, w - 1):
+            cx = max(0, min(w - 1, x))
+            cy = max(0, min(h - 1, y))
+            samples.append(px[cx, cy])
+    rs = sorted(c[0] for c in samples)
+    gs = sorted(c[1] for c in samples)
+    bs = sorted(c[2] for c in samples)
+    mid = len(samples) // 2
+    kr, kg, kb = rs[mid], gs[mid], bs[mid]
+    if kg - max(kr, kb) > 70:
+        return (kr, kg, kb), "green"
+    if min(kr, kb) - kg > 70:
+        return (kr, kg, kb), "magenta"
+    if min(kg, kb) - kr > 70:
+        return (kr, kg, kb), "cyan"
+    return (kr, kg, kb), "custom"
+
+
+def _chroma_excess(r: int, g: int, b: int, key_rgb: tuple[int, int, int], mode: str) -> float:
+    if mode == "green":
+        return float(g - (r if r >= b else b))
+    if mode == "magenta":
+        return float((r if r <= b else b) - g)
+    if mode == "cyan":
+        return float((g if g <= b else b) - r)
+    kr, kg, kb = key_rgb
+    dist = math.sqrt((r - kr) ** 2 + (g - kg) ** 2 + (b - kb) ** 2)
+    return max(0.0, 140.0 - dist)
+
+
+def chromakey_despill_adaptive(img_rgb: Image.Image, chroma: str = "auto") -> Image.Image:
+    """
+    Border-connected chromakey removal & adaptive despill.
+
+    Because background pixels must be reachable from the image border, interior
+    character pixels matching the key hue (e.g., green hair/eyes on a green screen
+    or pink hair on a magenta screen) are NEVER punched through.
+    """
+    rgb = img_rgb.convert("RGB")
+    w, h = rgb.size
+    src = rgb.load()
+
+    if chroma == "green":
+        key_rgb, mode = (0, 255, 0), "green"
+    elif chroma == "magenta":
+        key_rgb, mode = (255, 0, 255), "magenta"
+    elif chroma == "cyan":
+        key_rgb, mode = (0, 255, 255), "cyan"
+    else:
+        key_rgb, mode = detect_chroma_key(rgb)
+
+    # 1. Flood-fill exterior background from the 4 borders PLUS ultra-pure synthetic
+    # chromakey pockets trapped between hair strands (e.g. enclosed #00FF00 gaps).
+    bg = bytearray(w * h)
+    q: deque[tuple[int, int]] = deque()
+    seed_thresh = 54.0 if mode != "custom" else 92.0
+    grow_thresh = 36.0 if mode != "custom" else 82.0
+    kr, kg, kb = key_rgb
+
+    def try_seed(x: int, y: int):
+        idx = y * w + x
+        if bg[idx]:
+            return
+        r, g, b = src[x, y]
+        if _chroma_excess(r, g, b, key_rgb, mode) >= seed_thresh:
+            bg[idx] = 1
+            q.append((x, y))
+
+    for x in range(w):
+        try_seed(x, 0)
+        try_seed(x, h - 1)
+    for y in range(h):
+        try_seed(0, y)
+        try_seed(w - 1, y)
+
+    # Also seed enclosed pure synthetic chromakey holes (hair gaps, collar cutouts).
+    # Real green hair / pink hair has shading and never sits within 48 RGB units of pure #00FF00/#FF00FF.
+    if mode != "custom":
+        for y in range(1, h - 1, 2):
+            row = y * w
+            for x in range(1, w - 1, 2):
+                idx = row + x
+                if bg[idx]:
+                    continue
+                r, g, b = src[x, y]
+                if _chroma_excess(r, g, b, key_rgb, mode) >= 125.0:
+                    d2 = (r - kr) ** 2 + (g - kg) ** 2 + (b - kb) ** 2
+                    if d2 <= 58 * 58:
+                        bg[idx] = 1
+                        q.append((x, y))
+
+    while q:
+        cx, cy = q.popleft()
+        for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+            if 0 <= nx < w and 0 <= ny < h:
+                idx = ny * w + nx
+                if not bg[idx]:
+                    r, g, b = src[nx, ny]
+                    if _chroma_excess(r, g, b, key_rgb, mode) >= grow_thresh:
+                        bg[idx] = 1
+                        q.append((nx, ny))
+
+    # 2. Mark a 3-pixel fringe ring adjacent to exterior background for smooth AA & despill
+    fringe = bytearray(w * h)
+    for y in range(h):
+        row = y * w
+        for x in range(w):
+            if bg[row + x]:
+                continue
+            near_bg = False
+            for dy in range(-2, 3):
+                ny = y + dy
+                if ny < 0 or ny >= h:
+                    continue
+                nrow = ny * w
+                for dx in range(-2, 3):
+                    nx = x + dx
+                    if 0 <= nx < w and bg[nrow + nx]:
+                        near_bg = True
+                        break
+                if near_bg:
+                    break
+            if near_bg:
+                fringe[row + x] = 1
+
+    # 3. Compose clean RGBA with smooth anti-aliased fringe & hue-specific despill
     out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     dst = out.load()
+    hi_cut = 82.0 if mode != "custom" else 108.0
+    lo_cut = 14.0 if mode != "custom" else 52.0
 
-    # Character has zero intentional green, so aggressive despill yields razor-clean edges.
     for y in range(h):
+        row = y * w
         for x in range(w):
-            r, g, b, _ = src[x, y]
-            mx = r if r >= b else b
-            ge = g - mx
-            if ge >= 82:
+            idx = row + x
+            if bg[idx]:
+                continue
+            r, g, b = src[x, y]
+            if not fringe[idx]:
+                dst[x, y] = (r, g, b, 255)
+                continue
+            ex = _chroma_excess(r, g, b, key_rgb, mode)
+            if ex >= hi_cut:
                 dst[x, y] = (0, 0, 0, 0)
-            elif ge <= 14:
-                # Fully opaque character pixel — gently cap any tiny JPEG green bleed
-                ng = g if g <= mx + 4 else mx + 4
-                dst[x, y] = (r, ng, b, 255)
+            elif ex <= lo_cut:
+                dst[x, y] = (r, g, b, 255)
             else:
-                # Smooth edge alpha ramp + full green despill
-                t = (82.0 - ge) / (82.0 - 14.0)
-                # Slight gamma tighten to remove bright green halo fringes
+                t = (hi_cut - ex) / max(1.0, hi_cut - lo_cut)
                 alpha = int(max(0.0, min(1.0, t * t * (3.0 - 2.0 * t))) * 255.0)
-                ng = mx
-                # Un-premultiply slight green lift on dark outlines
-                if alpha > 0 and alpha < 245:
-                    darken = 0.85 + 0.15 * (alpha / 255.0)
-                    nr = int(r * darken)
-                    ng2 = int(ng * darken)
-                    nb = int(b * darken)
-                    dst[x, y] = (nr, ng2, nb, alpha)
-                else:
-                    dst[x, y] = (r, ng, b, alpha)
+                nr, ng, nb = r, g, b
+                if mode == "green":
+                    ng = min(g, max(r, b))
+                elif mode == "magenta":
+                    lim = g
+                    nr = min(r, lim + 12)
+                    nb = min(b, lim + 12)
+                elif mode == "cyan":
+                    lim = r
+                    ng = min(g, lim + 12)
+                    nb = min(b, lim + 12)
+                if 0 < alpha < 245:
+                    darken = 0.86 + 0.14 * (alpha / 255.0)
+                    nr = int(nr * darken)
+                    ng = int(ng * darken)
+                    nb = int(nb * darken)
+                dst[x, y] = (nr, ng, nb, alpha)
     return out
+
+
+def chromakey_despill(img_rgb: Image.Image) -> Image.Image:
+    """Backwards-compatible entry point (now border-connected & adaptive across chroma hues)."""
+    return chromakey_despill_adaptive(img_rgb, chroma="auto")
 
 
 def extract_diff_layer(
@@ -84,19 +228,22 @@ def extract_diff_layer(
     out = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     op = out.load()
 
+    key_rgb, key_mode = detect_chroma_key(expr_img)
+    base_key_rgb, base_key_mode = detect_chroma_key(base_img)
+
     # Soft elliptical edge feather so outer boundary never shows a hard rectangle cut
     for y in range(ch):
         ny = (y / max(1, ch - 1)) * 2.0 - 1.0
         for x in range(cw):
             nx = (x / max(1, cw - 1)) * 2.0 - 1.0
             r, g, b = ep[x, y]
-            br, bg, bb = bp[x, y]
-            # Ignore any green background pixels
-            if g - max(r, b) > 35:
+            br, bg_c, bb = bp[x, y]
+            # Ignore any chroma background pixels
+            if key_mode != "custom" and _chroma_excess(r, g, b, key_rgb, key_mode) > 40:
                 continue
-            if bg - max(br, bb) > 35:
+            if base_key_mode != "custom" and _chroma_excess(br, bg_c, bb, base_key_rgb, base_key_mode) > 40:
                 continue
-            diff = math.sqrt((r - br) ** 2 + (g - bg) ** 2 + (b - bb) ** 2)
+            diff = math.sqrt((r - br) ** 2 + (g - bg_c) ** 2 + (b - bb) ** 2)
             if diff <= threshold_lo:
                 continue
             a = min(1.0, (diff - threshold_lo) / max(1.0, threshold_hi - threshold_lo))
@@ -105,11 +252,10 @@ def extract_diff_layer(
             edge_y = 1.0 - max(0.0, (abs(ny) - 0.88) / 0.12)
             a *= max(0.0, min(1.0, edge_x)) * max(0.0, min(1.0, edge_y))
             if mask_fn is not None:
-                a *= mask_fn(r, g, b, br, bg, bb, x, y, cw, ch)
+                a *= mask_fn(r, g, b, br, bg_c, bb, x, y, cw, ch)
             alpha = int(max(0.0, min(1.0, a)) * 255.0)
             if alpha > 2:
-                ng = min(g, max(r, b) + 4)
-                op[x, y] = (r, ng, b, alpha)
+                op[x, y] = (r, g, b, alpha)
     return out
 
 
@@ -119,22 +265,27 @@ def make_sclera_iris_lash(
     eye_box: tuple[float, float, float, float],
 ) -> tuple[Image.Image, Image.Image, Image.Image]:
     """
-    Split Mika's real Nano Banana open eyes into three Live2D layers:
+    Color-agnostic Live2D eye decomposition (works for ANY anime eye color:
+    blue, red, emerald, gold, amber, brown, violet, black, or heterochromia!).
+
+    Splits open eyes into three Live2D layers:
       1. sclera (clean white eyeball backdrop)
-      2. iris (sparkling sapphire-violet iris + star highlights -> tracks finger!)
-      3. lash (crisp dark-plum upper/lower eyelashes -> stays fixed over moving iris!)
+      2. iris (colored iris + pupil + specular catchlights -> tracks finger!)
+      3. lash (dark upper/lower eyelashes & crease -> stays fixed over moving iris!)
     """
     w, h = master_img.size
     x0 = int(round(eye_box[0] * w))
     y0 = int(round(eye_box[1] * h))
     x1 = int(round(eye_box[2] * w))
     y1 = int(round(eye_box[3] * h))
-    cw, ch = x1 - x0, y1 - y0
+    cw, ch = max(2, x1 - x0), max(2, y1 - y0)
 
     m_crop = master_img.crop((x0, y0, x1, y1)).convert("RGB")
     b_crop = base_img.crop((x0, y0, x1, y1)).convert("RGB")
     mp = m_crop.load()
     bp = b_crop.load()
+    m_key_rgb, m_key_mode = detect_chroma_key(master_img)
+    b_key_rgb, b_key_mode = detect_chroma_key(base_img)
 
     sclera = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     iris = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
@@ -143,24 +294,71 @@ def make_sclera_iris_lash(
     ip = iris.load()
     lp = lash.load()
 
-    # Classify each differing pixel inside the eye band
+    # Pass 1: find true left & right eye diff centroids inside each half so
+    # characters with wider/narrower inter-pupillary distance align automatically!
+    eye_centers: list[tuple[float, float, float, float]] = []
+    for side in (0, 1):
+        sx0 = 0 if side == 0 else int(cw * 0.54)
+        sx1 = int(cw * 0.46) if side == 0 else cw
+        sum_x = 0.0
+        sum_y = 0.0
+        sum_w = 0.0
+        xs_hit: list[int] = []
+        ys_hit: list[int] = []
+        for y in range(int(ch * 0.14), int(ch * 0.90)):
+            for x in range(sx0, sx1):
+                r, g, b = mp[x, y]
+                br, bg_c, bb = bp[x, y]
+                if m_key_mode != "custom" and _chroma_excess(r, g, b, m_key_rgb, m_key_mode) > 40:
+                    continue
+                diff = math.sqrt((r - br) ** 2 + (g - bg_c) ** 2 + (b - bb) ** 2)
+                if diff > 26.0:
+                    mx = max(r, g, b)
+                    mn = min(r, g, b)
+                    sat = (mx - mn) / max(1.0, float(mx))
+                    lum = 0.299 * r + 0.587 * g + 0.114 * b
+                    # Weight colored/dark iris pixels higher than white sclera
+                    wt = diff * (1.5 + sat * 2.5 if lum < 215 else 0.4)
+                    sum_x += x * wt
+                    sum_y += y * wt
+                    sum_w += wt
+                    xs_hit.append(x)
+                    ys_hit.append(y)
+        if sum_w > 1.0 and xs_hit:
+            cx = sum_x / sum_w
+            cy = sum_y / sum_w
+            # Anime iris is narrower than the full eye socket width (which includes outer lash wings)
+            rx = max(cw * 0.075, min(cw * 0.135, (max(xs_hit) - min(xs_hit)) * 0.25))
+            ry = max(ch * 0.20, min(ch * 0.34, (max(ys_hit) - min(ys_hit)) * 0.34))
+        else:
+            cx = cw * (0.24 if side == 0 else 0.76)
+            cy = ch * 0.54
+            rx = cw * 0.11
+            ry = ch * 0.28
+        eye_centers.append((cx, cy, rx, ry))
+
+    # Pass 2: classify each differing pixel inside each eye socket (hue-agnostic!)
     for y in range(ch):
         ny = (y / max(1, ch - 1)) * 2.0 - 1.0
         for x in range(cw):
             nx = (x / max(1, cw - 1)) * 2.0 - 1.0
-            # Exclude hair bangs in the very center between the two eyes
-            if abs(nx) < 0.16:
+            if abs(nx) < 0.14:
                 continue
             r, g, b = mp[x, y]
-            br, bg, bb = bp[x, y]
-            if g - max(r, b) > 35 or bg - max(br, bb) > 35:
+            br, bg_c, bb = bp[x, y]
+            if m_key_mode != "custom" and _chroma_excess(r, g, b, m_key_rgb, m_key_mode) > 40:
                 continue
-            diff = math.sqrt((r - br) ** 2 + (g - bg) ** 2 + (b - bb) ** 2)
+            if b_key_mode != "custom" and _chroma_excess(br, bg_c, bb, b_key_rgb, b_key_mode) > 40:
+                continue
+            diff = math.sqrt((r - br) ** 2 + (g - bg_c) ** 2 + (b - bb) ** 2)
             if diff < 12.0:
                 continue
 
             lum = 0.299 * r + 0.587 * g + 0.114 * b
-            blueness = b - r
+            mx = max(r, g, b)
+            mn = min(r, g, b)
+            sat = (mx - mn) / max(1.0, float(mx))
+
             a = min(1.0, (diff - 12.0) / 26.0)
             edge_y = 1.0 - max(0.0, (abs(ny) - 0.86) / 0.14)
             edge_x = 1.0 - max(0.0, (abs(nx) - 0.90) / 0.10)
@@ -169,39 +367,86 @@ def make_sclera_iris_lash(
             if alpha <= 2:
                 continue
 
-            # Exclude silver bangs overlapping upper eye corners (bright & near-neutral grey/lavender above ny < -0.45)
-            # Determine if pixel is iris (blue/violet OR bright star highlight surrounded by iris),
-            # sclera (bright clean white inside eye socket), or eyelash (dark warm plum/brown outline).
-            eye_local_x = abs(nx)  # left/right eye center is around |nx| ~ 0.54
-            dist_from_iris_center = math.hypot((eye_local_x - 0.53) / 0.24, (ny - 0.08) / 0.58)
+            ecx, ecy, erx, ery = eye_centers[0 if x < cw * 0.5 else 1]
+            dx = (x - ecx) / max(1.0, erx)
+            dy = (y - ecy) / max(1.0, ery)
+            dist_iris = math.hypot(dx, dy)
 
-            is_blue_iris = blueness > 14 and dist_from_iris_center < 1.05
-            is_dark_pupil = lum < 115 and blueness > 4 and dist_from_iris_center < 0.80
-            is_star_highlight = lum > 225 and dist_from_iris_center < 0.42 and ny > -0.25 and ny < 0.42
+            # Upper-arc & outer-wing dark low-saturation pixels belong to the fixed eyelash,
+            # while saturated colored pixels inside the iris ellipse stay on `eyeIris`!
+            is_upper_lash = (lum < 115 and sat < 0.36 and dy < -0.35) or (lum < 125 and dy < -0.78)
+            is_outer_lash = lum < 145 and (dist_iris >= 1.04 or abs(dx) > 0.96) and ny < 0.68
+            is_warm_dark_lash = lum < 100 and sat < 0.34 and (dist_iris > 0.72 or dy < -0.42)
+            # Clean bright low-saturation white inside socket = sclera (unless inner catchlight)
+            is_catchlight = lum > 224 and dist_iris < 0.68 and dy > -0.48 and dy < 0.58
+            is_sclera_white = (
+                lum > 188
+                and sat < 0.22
+                and not is_catchlight
+                and dist_iris < 1.50
+                and dy > -0.58
+                and abs(dx) < 1.48
+            )
+            # Saturated iris body (any hue!) or dark central pupil inside iris ellipse
+            is_colored_iris = (
+                sat >= 0.16
+                and dist_iris < 1.02
+                and not is_upper_lash
+                and not is_warm_dark_lash
+                and dy > -0.75
+            )
+            is_dark_pupil = lum < 120 and dist_iris < 0.72 and not is_upper_lash
 
-            if is_blue_iris or is_dark_pupil or is_star_highlight:
-                ip[x, y] = (r, min(g, max(r, b) + 4), b, alpha)
-                # Fill smooth white sclera behind the iris so moving the iris never reveals skin!
-                sp[x, y] = (249, 248, 255, alpha)
-            elif lum > 192 and ny > -0.35 and dist_from_iris_center < 1.38:
-                # Sclera white
+            if is_colored_iris or is_dark_pupil or is_catchlight:
+                ip[x, y] = (r, g, b, alpha)
+                # Backfill clean white sclera behind iris so iris gaze travel never exposes skin
+                sp[x, y] = (249, 248, 254, alpha)
+            elif is_sclera_white:
                 sp[x, y] = (r, g, b, alpha)
-            elif lum < 155 and ny < 0.65:
-                # Eyelash / eye crease lineart (dark plum/brown)
-                # Avoid picking up outer hair strands past |nx| > 0.88
-                lp[x, y] = (r, min(g, max(r, b) + 4), b, alpha)
+            elif is_upper_lash or is_outer_lash or is_warm_dark_lash or (lum < 155 and ny < 0.65):
+                lp[x, y] = (r, g, b, alpha)
 
     return sclera, iris, lash
 
 
-def draw_blink_eyes(size=(128, 64)) -> Image.Image:
-    """Supersampled crisp closed/sleepy anime eyelashes matching Mika's dark-plum lineart."""
+def sample_lineart_color(lash_img: Image.Image, fallback: tuple[int, int, int] = (72, 48, 68)) -> tuple[int, int, int]:
+    """Sample median dark lineart color from extracted eyelashes so procedural expressions match any art style."""
+    rgba = lash_img.convert("RGBA")
+    w, h = rgba.size
+    px = rgba.load()
+    rs: list[int] = []
+    gs: list[int] = []
+    bs: list[int] = []
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a > 160:
+                lum = 0.299 * r + 0.587 * g + 0.114 * b
+                if lum < 135:
+                    rs.append(r)
+                    gs.append(g)
+                    bs.append(b)
+    if len(rs) < 12:
+        return fallback
+    rs.sort()
+    gs.sort()
+    bs.sort()
+    mid = len(rs) // 2
+    return (rs[mid], gs[mid], bs[mid])
+
+
+def draw_blink_eyes(
+    size: tuple[int, int] = (128, 64),
+    line_rgb: tuple[int, int, int] = (72, 48, 68),
+) -> Image.Image:
+    """Supersampled crisp closed/sleepy anime eyelashes matching the character's lineart palette."""
     s = 4
     w, h = size[0] * s, size[1] * s
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    col = (72, 48, 68, 255)
-    soft = (118, 86, 108, 175)
+    lr, lg, lb = line_rgb
+    col = (lr, lg, lb, 255)
+    soft = (min(255, lr + 42), min(255, lg + 36), min(255, lb + 38), 175)
 
     for sign in (-1, 1):
         cx = int(w * (0.5 + sign * 0.27))
@@ -227,7 +472,10 @@ def draw_blink_eyes(size=(128, 64)) -> Image.Image:
     return img.resize(size, Image.Resampling.LANCZOS)
 
 
-def draw_mouth_surprised(size=(64, 64)) -> Image.Image:
+def draw_mouth_surprised(
+    size: tuple[int, int] = (64, 64),
+    line_rgb: tuple[int, int, int] = (88, 56, 74),
+) -> Image.Image:
     """Cute small anime surprised 'o' mouth."""
     s = 4
     w, h = size[0] * s, size[1] * s
@@ -235,13 +483,21 @@ def draw_mouth_surprised(size=(64, 64)) -> Image.Image:
     d = ImageDraw.Draw(img)
     cx, cy = w // 2, int(h * 0.50)
     rx, ry = int(w * 0.13), int(h * 0.17)
-    d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=(228, 134, 152, 245), outline=(88, 56, 74, 255), width=int(2.2 * s))
+    d.ellipse(
+        [cx - rx, cy - ry, cx + rx, cy + ry],
+        fill=(228, 134, 152, 245),
+        outline=(line_rgb[0], line_rgb[1], line_rgb[2], 255),
+        width=int(2.2 * s),
+    )
     # Soft inner pink highlight
     d.ellipse([cx - rx * 0.55, cy + ry * 0.05, cx + rx * 0.55, cy + ry * 0.72], fill=(248, 178, 190, 230))
     return img.resize(size, Image.Resampling.LANCZOS)
 
 
-def draw_mouth_shy(size=(64, 64)) -> Image.Image:
+def draw_mouth_shy(
+    size: tuple[int, int] = (64, 64),
+    line_rgb: tuple[int, int, int] = (92, 58, 76),
+) -> Image.Image:
     """Cute wavy anime cat-pout ':3' / shy squiggle mouth."""
     s = 4
     w, h = size[0] * s, size[1] * s
@@ -254,7 +510,7 @@ def draw_mouth_shy(size=(64, 64)) -> Image.Image:
         px = cx + t * (w * 0.19)
         py = cy + math.sin(t * math.pi * 1.5) * (h * 0.055) + (t * t) * (h * 0.03)
         pts.append((px, py))
-    d.line(pts, fill=(92, 58, 76, 255), width=int(2.6 * s), joint="curve")
+    d.line(pts, fill=(line_rgb[0], line_rgb[1], line_rgb[2], 255), width=int(2.6 * s), joint="curve")
     return img.resize(size, Image.Resampling.LANCZOS)
 
 

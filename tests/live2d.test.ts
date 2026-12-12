@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mountTest } from "perceus-ui/test";
 import stopwatchApp from "../src/stopwatch/app";
@@ -8,6 +9,7 @@ import {
   live2DTouchEnd,
   live2DTouchMove,
   live2DTouchStart,
+  loadLive2DCharacterPack,
   resetLive2DEngine,
   setLive2DExplode,
   setLive2DMood,
@@ -15,8 +17,17 @@ import {
   stepLive2DEngine,
   triggerLive2DMotion,
 } from "../src/live2d/engine.plain";
+import {
+  ACC_STYLE_NONE,
+  L2D_LAYER_COUNT,
+  L2D_TEX_SLOT_COUNT,
+  createEmptyMeshLayer,
+  decodePakTextureToRgba,
+  parseL2dPak,
+} from "../src/live2d/character_pack.plain";
 import { MIKA_ART_MESHES, MIKA_MESH_ORDER } from "../src/live2d/mika_meshes";
 import { resetTextureBridge } from "../src/shared/pak_bridge.plain";
+import { switchCharacter } from "../src/shared/model";
 
 function readMeshVert(bytes: Uint8Array, idx: number): { x: number; y: number; u: number; v: number } {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -224,6 +235,145 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
       cycleLive2DMoodCode(1);
       expect(requests.some((r) => /^vibrate \d+ \d+$/.test(r))).toBe(true);
       expect(requests.some((r) => /^tone \d+ /.test(r))).toBe(true);
+    } finally {
+      delete (globalThis as { m5?: unknown }).m5;
+    }
+  });
+
+  test("parses baked .l2d.pak v1 binaries, verifies CRC32, and decodes PSM_4444/8888 textures", () => {
+    const swBytes = new Uint8Array(readFileSync("assets/characters/mika/mika-stopwatch.l2d.pak"));
+    const parsed = parseL2dPak(swBytes);
+    expect(parsed.pack.id).toBe("mika");
+    expect(parsed.pack.name).toBe("Mika");
+    expect(parsed.pack.scale2x).toBe(false);
+    expect(parsed.pack.meshes.length).toBe(L2D_LAYER_COUNT);
+    expect(parsed.textures.length).toBe(L2D_TEX_SLOT_COUNT);
+    expect(swBytes.byteLength).toBeLessThan(360 * 1024);
+
+    // Decode both a PSM_4444 (hairBack) and a PSM_8888 (eyeIris) texture to RGBA
+    const hairBackTex = parsed.textures.find((t) => t.texSlot === 0)!;
+    expect(hairBackTex.psm).toBe(2);
+    const hairRgba = decodePakTextureToRgba(hairBackTex);
+    expect(hairRgba.byteLength).toBe(hairBackTex.width * hairBackTex.height * 4);
+
+    const irisTex = parsed.textures.find((t) => t.texSlot === 5)!;
+    expect(irisTex.psm).toBe(3);
+    const irisRgba = decodePakTextureToRgba(irisTex);
+    expect(irisRgba.byteLength).toBe(irisTex.width * irisTex.height * 4);
+
+    // Tab5 @2x pack validates cleanly too
+    const t5Bytes = new Uint8Array(readFileSync("assets/characters/mika/mika-tab5.l2d.pak"));
+    const parsedT5 = parseL2dPak(t5Bytes);
+    expect(parsedT5.pack.scale2x).toBe(true);
+    expect(parsedT5.textures.length).toBe(L2D_TEX_SLOT_COUNT);
+
+    // Flipping a single payload byte must fail CRC-32 verification
+    const corrupted = new Uint8Array(swBytes);
+    corrupted[corrupted.byteLength - 1] ^= 0xff;
+    expect(() => parseL2dPak(corrupted)).toThrow(/CRC32/);
+  });
+
+  test("hot-swaps external character via m5.sync bridge with optional omitted layers", () => {
+    const swBytes = new Uint8Array(readFileSync("assets/characters/mika/mika-stopwatch.l2d.pak"));
+    const parsed = parseL2dPak(swBytes);
+
+    // Build a short-haired, accessory-free character ("Ren") with custom head/neck proportions
+    const customMeshes = parsed.pack.meshes.map((m, idx) =>
+      idx === 0 || idx === 11 ? createEmptyMeshLayer(idx) : m,
+    );
+    const customRig = [
+      0.5, 0.44, 0.21, 0.24, 0.72,
+      0.48, 0.478, 0.61,
+      0.37, 0.66, 0.36, 0.15, ACC_STYLE_NONE,
+      0.0, 0.6, 0.85,
+      2, 1, 1.0, 1.0,
+      0x07fe, 0x001f, 0, 0,
+    ];
+    const customHandles = Array.from({ length: L2D_TEX_SLOT_COUNT }, (_, i) =>
+      i === 0 || i === 11 ? -1 : 300 + i,
+    );
+
+    const meshCalls = new Map<number, { tex: number; byteLen: number }>();
+    const textures = Object.fromEntries(
+      MIKA_MESH_ORDER.map((k, i) => [MIKA_ART_MESHES[k].texture, i]),
+    );
+    const app = mountTest(stopwatchApp, { viewport: { w: 466, h: 466 }, tickHz: 60, textures });
+    globalThis.ui.setMesh = (id, tex, data) => {
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      if (bytes.byteLength === 0) meshCalls.delete(id);
+      else meshCalls.set(id, { tex, byteLen: bytes.byteLength });
+    };
+
+    // Start on Mika -> 11 active layers (blush hidden in calm)
+    app.tick(2);
+    expect(meshCalls.size).toBe(11);
+
+    // Now simulate firmware pushing "Ren" via m5.sync (charGen=1)
+    const requests: string[] = [];
+    let pushed = false;
+    (globalThis as { m5?: unknown }).m5 = {
+      sync(
+        cbNum?: (name: string, val: number) => void,
+        cbTxt?: (name: string, val: string) => void,
+        cbArr?: (name: string, val: number[]) => void,
+      ) {
+        if (!pushed && cbNum && cbTxt && cbArr) {
+          pushed = true;
+          cbTxt("charId", "ren");
+          cbTxt("charName", "Ren");
+          cbNum("charCount", 2);
+          cbNum("charIndex", 1);
+          cbArr("charRig", customRig);
+          cbArr("charTexHandles", customHandles);
+          for (let i = 0; i < L2D_LAYER_COUNT; i++) {
+            const m = customMeshes[i]!;
+            const full = m.fullIndices ?? [];
+            cbArr(
+              `charMesh${i}`,
+              m.vertexCount === 0
+                ? [0, 0, 0, 255, 0, 0, 0, 0]
+                : [
+                    m.vertexCount,
+                    m.indexCount,
+                    full.length,
+                    m.texSlot,
+                    ...m.box,
+                    ...m.restVerts,
+                    ...m.indices,
+                    ...full,
+                  ],
+            );
+          }
+          cbNum("charGen", 1);
+        }
+      },
+      request(cmd: string) {
+        requests.push(cmd);
+      },
+    };
+
+    try {
+      app.tick(3);
+      const snap = getLive2DStateSnapshot();
+      expect(snap.characterId).toBe("ren");
+      expect(snap.characterName).toBe("Ren");
+      expect(snap.characterIndex).toBe(1);
+      expect(snap.characterCount).toBe(2);
+      // hairBack (0) and accessory (11) were omitted and cleared, blush hidden -> 9 drawn layers!
+      expect(meshCalls.size).toBe(9);
+      for (const [, call] of meshCalls) {
+        expect(call.tex).toBeGreaterThanOrEqual(300);
+      }
+
+      // Direct loadLive2DCharacterPack also updates character cleanly
+      loadLive2DCharacterPack(parsed.pack, customHandles, { index: 0, count: 2 });
+      expect(getLive2DStateSnapshot().characterId).toBe("mika");
+
+      // Character switching requests match firmware protocol
+      switchCharacter(1);
+      switchCharacter(-1);
+      expect(requests).toContain("char next");
+      expect(requests).toContain("char prev");
     } finally {
       delete (globalThis as { m5?: unknown }).m5;
     }

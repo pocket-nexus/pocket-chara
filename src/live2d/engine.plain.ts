@@ -17,12 +17,34 @@
  */
 
 import { __pui_findNodeByDebugName } from "perceus-ui";
-import { MIKA_ART_MESHES, MIKA_MESH_ORDER, type ArtMeshSpec, type MikaMeshKey } from "./mika_meshes";
+import { type MikaMeshKey } from "./mika_meshes";
+import {
+  ACC_STYLE_CAT_EARS_AHOGE,
+  ACC_STYLE_EARS_ONLY,
+  ACC_STYLE_GLASSES,
+  ACC_STYLE_HAIRPIN,
+  ACC_STYLE_HAT_RIGID,
+  L2D_LAYER_COUNT,
+  L2D_TEX_SLOT_COUNT,
+  LIVE2D_LAYER_KEYS,
+  TEX_SLOT_EYES_BLINK,
+  TEX_SLOT_EYES_HAPPY,
+  TEX_SLOT_MOUTH_HAPPY,
+  TEX_SLOT_MOUTH_SHY,
+  TEX_SLOT_MOUTH_SURPRISED,
+  createMikaDefaultPack,
+  type CharacterMeshLayer,
+  type CharacterPackSpec,
+  type CharacterRigConfig,
+} from "./character_pack.plain";
 import {
   bootLive2DTextures,
+  consumeBridgeCharacterUpdate,
   getHostUi,
   hwAccelX,
   hwAccelY,
+  hwCharCount,
+  hwCharIndex,
   hwGyroX,
   hwGyroY,
   hwHasPointerBridge,
@@ -49,7 +71,16 @@ const MOOD_LIST: readonly Live2DMood[] = [
 
 const PROP_OPACITY = 69;
 const EMPTY_BYTES = new Uint8Array(0);
-const LAYER_COUNT = MIKA_MESH_ORDER.length;
+const LAYER_COUNT = L2D_LAYER_COUNT;
+
+const DEFAULT_MIKA_PACK: CharacterPackSpec = createMikaDefaultPack();
+let activePack: CharacterPackSpec = DEFAULT_MIKA_PACK;
+let activeRig: CharacterRigConfig = DEFAULT_MIKA_PACK.rig;
+let activeExplicitTexHandles: readonly number[] | null = null;
+let activeCharIndex = 0;
+let activeCharCount = 1;
+let lastSyncedCharGen = 0;
+let localCharGen = 0;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -74,11 +105,6 @@ const LATTICE_INV_X = 1.0 / LATTICE_STEP_X;
 const LATTICE_Y0 = 0.02;
 const LATTICE_STEP_Y = 0.25;
 const LATTICE_INV_Y = 1.0 / LATTICE_STEP_Y;
-const HEAD_CX = 0.50;
-const HEAD_CY = 0.46;
-const HEAD_RX = 0.22;
-const HEAD_RY = 0.25;
-const NECK_Y = 0.70;
 
 const LATTICE_UX = new Float32Array(25);
 const LATTICE_UY = new Float32Array(25);
@@ -86,41 +112,61 @@ const LATTICE_Z0 = new Float32Array(25);
 const warpGridX = new Float32Array(25);
 const warpGridY = new Float32Array(25);
 
-for (let row = 0; row < LATTICE_N; row++) {
-  const gy = LATTICE_Y0 + row * LATTICE_STEP_Y;
-  const uy = (gy - HEAD_CY) / HEAD_RY;
-  for (let col = 0; col < LATTICE_N; col++) {
-    const gx = LATTICE_X0 + col * LATTICE_STEP_X;
-    const ux = (gx - HEAD_CX) / HEAD_RX;
-    const idx = row * LATTICE_N + col;
-    LATTICE_UX[idx] = ux;
-    LATTICE_UY[idx] = uy;
-    LATTICE_Z0[idx] = 1.0 / (1.0 + 0.58 * (ux * ux + uy * uy)) - 0.42;
+function rebuildLatticeForRig(cfg: CharacterRigConfig): void {
+  const hcx = cfg.headCx;
+  const hcy = cfg.headCy;
+  const hrx = cfg.headRx;
+  const hry = cfg.headRy;
+  for (let row = 0; row < LATTICE_N; row++) {
+    const gy = LATTICE_Y0 + row * LATTICE_STEP_Y;
+    const uy = (gy - hcy) / hry;
+    for (let col = 0; col < LATTICE_N; col++) {
+      const gx = LATTICE_X0 + col * LATTICE_STEP_X;
+      const ux = (gx - hcx) / hrx;
+      const idx = row * LATTICE_N + col;
+      LATTICE_UX[idx] = ux;
+      LATTICE_UY[idx] = uy;
+      LATTICE_Z0[idx] = 1.0 / (1.0 + 0.58 * (ux * ux + uy * uy)) - 0.42;
+    }
   }
 }
 
+rebuildLatticeForRig(activeRig);
+
 interface MeshBufferSlot {
   readonly key: MikaMeshKey;
-  readonly spec: ArtMeshSpec;
+  spec: CharacterMeshLayer;
   readonly debugName: string;
-  readonly rv: Float32Array;
-  readonly cellIdx: Uint8Array;
-  readonly cellW: Float32Array;
-  readonly buffer: ArrayBuffer;
-  readonly dv: DataView;
-  readonly bytes: Uint8Array;
-  readonly fullBytes: Uint8Array | null;
-  readonly f32: Float32Array;
+  rv: Float32Array;
+  cellIdx: Uint8Array;
+  cellW: Float32Array;
+  buffer: ArrayBuffer;
+  dv: DataView;
+  bytes: Uint8Array;
+  fullBytes: Uint8Array | null;
+  f32: Float32Array;
   usingFull: boolean;
   nodeId: number;
   texHandle: number;
   cleared: boolean;
 }
 
-function createMeshSlot(key: MikaMeshKey): MeshBufferSlot {
-  const spec = MIKA_ART_MESHES[key];
+function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void {
+  slot.spec = spec;
+  slot.usingFull = false;
   const vc = spec.vertexCount;
   const ic = spec.indexCount;
+  if (vc <= 0 || ic <= 0) {
+    slot.rv = new Float32Array(0);
+    slot.cellIdx = new Uint8Array(0);
+    slot.cellW = new Float32Array(0);
+    slot.buffer = new ArrayBuffer(0);
+    slot.dv = new DataView(slot.buffer);
+    slot.bytes = EMPTY_BYTES;
+    slot.fullBytes = null;
+    slot.f32 = new Float32Array(0);
+    return;
+  }
   const fullIc = spec.fullIndices ? spec.fullIndices.length : ic;
   const maxIc = fullIc > ic ? fullIc : ic;
   const byteLen = 8 + vc * 16 + maxIc * 2;
@@ -172,26 +218,44 @@ function createMeshSlot(key: MikaMeshKey): MeshBufferSlot {
     dv.setUint16(idxBase + i * 2, spec.indices[i]!, true);
   }
 
-  return {
+  slot.rv = rv;
+  slot.cellIdx = cellIdx;
+  slot.cellW = cellW;
+  slot.buffer = buffer;
+  slot.dv = dv;
+  slot.bytes = bytes;
+  slot.fullBytes = spec.fullIndices ? fullView : null;
+  slot.f32 = f32;
+}
+
+function createMeshSlot(layerIdx: number): MeshBufferSlot {
+  const key = LIVE2D_LAYER_KEYS[layerIdx]!;
+  const spec = activePack.meshes[layerIdx]!;
+  const slot: MeshBufferSlot = {
     key,
     spec,
     debugName: `mika-${key}`,
-    rv,
-    cellIdx,
-    cellW,
-    buffer,
-    dv,
-    bytes,
-    fullBytes: spec.fullIndices ? fullView : null,
-    f32,
+    rv: new Float32Array(0),
+    cellIdx: new Uint8Array(0),
+    cellW: new Float32Array(0),
+    buffer: new ArrayBuffer(0),
+    dv: new DataView(new ArrayBuffer(0)),
+    bytes: EMPTY_BYTES,
+    fullBytes: null,
+    f32: new Float32Array(0),
     usingFull: false,
     nodeId: 0,
     texHandle: -1,
     cleared: false,
   };
+  buildSlotGeometry(slot, spec);
+  return slot;
 }
 
-const slots: MeshBufferSlot[] = MIKA_MESH_ORDER.map(createMeshSlot);
+const slots: MeshBufferSlot[] = [];
+for (let i = 0; i < LAYER_COUNT; i++) {
+  slots.push(createMeshSlot(i));
+}
 
 // Continuous Live2D parameters (Cubism-style continuous parameter rig)
 const rig = {
@@ -316,6 +380,85 @@ export function consumeLive2DHudDirty(): boolean {
   return false;
 }
 
+export function consumeLive2DCharacterDirty(): boolean {
+  if (localCharGen !== lastSyncedCharGen) {
+    lastSyncedCharGen = localCharGen;
+    return true;
+  }
+  return false;
+}
+
+export function getActiveLive2DCharacterId(): string {
+  return activePack.id;
+}
+
+export function getActiveLive2DCharacterName(): string {
+  return activePack.name;
+}
+
+export function getActiveLive2DCharacterIndex(): number {
+  return activeCharIndex;
+}
+
+export function getActiveLive2DCharacterCount(): number {
+  return activeCharCount;
+}
+
+export function getActiveLive2DCharacterRig(): CharacterRigConfig {
+  return activeRig;
+}
+
+/**
+ * Hot-swap the active Live2D character pack (`.l2d.pak` or built-in default)
+ * without tearing down Perceus-UI `<View>` host nodes.
+ */
+export function loadLive2DCharacterPack(
+  pack: CharacterPackSpec,
+  explicitTexHandles?: readonly number[] | null,
+  rosterMeta?: { index?: number; count?: number },
+): void {
+  activePack = pack;
+  activeRig = pack.rig;
+  activeExplicitTexHandles =
+    explicitTexHandles && explicitTexHandles.length >= L2D_LAYER_COUNT
+      ? explicitTexHandles.slice(0, L2D_TEX_SLOT_COUNT)
+      : null;
+
+  if (rosterMeta) {
+    if (typeof rosterMeta.index === "number") activeCharIndex = Math.max(0, rosterMeta.index | 0);
+    if (typeof rosterMeta.count === "number") activeCharCount = Math.max(1, rosterMeta.count | 0);
+  }
+
+  rebuildLatticeForRig(activeRig);
+
+  const ui = getHostUi();
+  for (let i = 0; i < LAYER_COUNT; i++) {
+    const slot = slots[i]!;
+    const layerSpec = pack.meshes[i]!;
+    buildSlotGeometry(slot, layerSpec);
+    slot.texHandle = -1;
+    slot.cleared = false;
+    if (layerSpec.vertexCount === 0 && slot.nodeId > 0 && ui && typeof ui.setMesh === "function") {
+      ui.setMesh(slot.nodeId, -1, EMPTY_BYTES);
+      slot.cleared = true;
+    }
+  }
+
+  texEyesHappy = -1;
+  texEyesBlink = -1;
+  texMouthHappy = -1;
+  texMouthSurp = -1;
+  texMouthShy = -1;
+  texturesBound = false;
+  rig.lastBlushOpacity = -1;
+  rig.bounceYV -= 0.24;
+  localCharGen++;
+}
+
+export function restoreDefaultLive2DCharacter(rosterMeta?: { index?: number; count?: number }): void {
+  loadLive2DCharacterPack(DEFAULT_MIKA_PACK, null, rosterMeta ?? { index: 0, count: activeCharCount });
+}
+
 export function configureLive2DStage(stagePx: number, offsetX = 19, offsetY = 42): void {
   rig.stagePx = stagePx > 0 ? stagePx : 428;
   rig.stageOffsetX = offsetX;
@@ -391,8 +534,17 @@ export function resetLive2DEngine(): void {
   texturesBound = false;
   nodesBound = false;
   lastSyncedMoodCode = 0;
+  activePack = DEFAULT_MIKA_PACK;
+  activeRig = DEFAULT_MIKA_PACK.rig;
+  activeExplicitTexHandles = null;
+  activeCharIndex = 0;
+  activeCharCount = 1;
+  localCharGen = 0;
+  lastSyncedCharGen = 0;
+  rebuildLatticeForRig(activeRig);
   for (let i = 0; i < LAYER_COUNT; i++) {
     const slot = slots[i]!;
+    buildSlotGeometry(slot, activePack.meshes[i]!);
     slot.nodeId = 0;
     slot.texHandle = -1;
     slot.cleared = false;
@@ -473,11 +625,11 @@ function updateTouchAim(localX: number, localY: number): void {
   const nx = clamp(localX / S, 0, 1);
   const ny = clamp(localY / S, 0, 1);
 
-  // Face/eye center sits around (0.50, 0.48) in normalized stage coordinates.
+  // Face/eye center sits around (headCx, eyeCenterY) in normalized stage coordinates.
   // Gentle non-linear soft-knee curve makes small movements expressive while keeping
   // extreme screen corners clean and distortion-free.
-  const rawX = (nx - 0.50) * 2.15;
-  const rawY = (ny - 0.48) * 2.15;
+  const rawX = (nx - activeRig.headCx) * 2.15;
+  const rawY = (ny - activeRig.eyeCenterY) * 2.15;
   const aimX = clamp(rawX / (1.0 + Math.abs(rawX) * 0.22), -1.0, 1.0);
   const aimY = clamp(rawY / (1.0 + Math.abs(rawY) * 0.22), -1.0, 1.0);
 
@@ -549,24 +701,58 @@ function stepSpringInPlace(
   sVel = nv;
 }
 
+function resolvePackTextureSlot(slotIdx: number, fallbackName: string): number {
+  if (activeExplicitTexHandles && slotIdx >= 0 && slotIdx < activeExplicitTexHandles.length) {
+    const h = activeExplicitTexHandles[slotIdx];
+    if (typeof h === "number" && h >= 0) return h;
+  }
+  if (fallbackName) {
+    return resolveTextureHandle(fallbackName);
+  }
+  return -1;
+}
+
 function ensureHostBindings(): void {
   if (!texturesBound) {
     bootLive2DTextures();
+    let expectedCount = 0;
     let boundCount = 0;
     for (let i = 0; i < LAYER_COUNT; i++) {
       const slot = slots[i]!;
-      const h = resolveTextureHandle(slot.spec.texture);
+      if (slot.spec.vertexCount === 0) {
+        slot.texHandle = -1;
+        continue;
+      }
+      expectedCount++;
+      const texSlot = slot.spec.texSlot < L2D_TEX_SLOT_COUNT ? slot.spec.texSlot : i;
+      const fallback = activePack.textureNames[texSlot] || slot.spec.texture;
+      const h = resolvePackTextureSlot(texSlot, fallback);
       if (h >= 0) {
         slot.texHandle = h;
         boundCount++;
       }
     }
-    texEyesHappy = resolveTextureHandle("mika_eyes_happy.png");
-    texEyesBlink = resolveTextureHandle("mika_eyes_blink.png");
-    texMouthHappy = resolveTextureHandle("mika_mouth_happy.png");
-    texMouthSurp = resolveTextureHandle("mika_mouth_surprised.png");
-    texMouthShy = resolveTextureHandle("mika_mouth_shy.png");
-    if (boundCount === LAYER_COUNT) {
+    texEyesHappy = resolvePackTextureSlot(
+      TEX_SLOT_EYES_HAPPY,
+      activePack.textureNames[TEX_SLOT_EYES_HAPPY] || "",
+    );
+    texEyesBlink = resolvePackTextureSlot(
+      TEX_SLOT_EYES_BLINK,
+      activePack.textureNames[TEX_SLOT_EYES_BLINK] || "",
+    );
+    texMouthHappy = resolvePackTextureSlot(
+      TEX_SLOT_MOUTH_HAPPY,
+      activePack.textureNames[TEX_SLOT_MOUTH_HAPPY] || "",
+    );
+    texMouthSurp = resolvePackTextureSlot(
+      TEX_SLOT_MOUTH_SURPRISED,
+      activePack.textureNames[TEX_SLOT_MOUTH_SURPRISED] || "",
+    );
+    texMouthShy = resolvePackTextureSlot(
+      TEX_SLOT_MOUTH_SHY,
+      activePack.textureNames[TEX_SLOT_MOUTH_SHY] || "",
+    );
+    if (boundCount >= expectedCount) {
       texturesBound = true;
     }
   }
@@ -607,18 +793,35 @@ function submitMeshes(): void {
   const sinZ = Math.sin(az);
   const breathY = -rig.breath * 0.009;
 
+  const headCx = activeRig.headCx;
+  const headCy = activeRig.headCy;
+  const headRx = activeRig.headRx;
+  const headRy = activeRig.headRy;
+  const neckY = activeRig.neckY;
+  const eyeCenterY = activeRig.eyeCenterY;
+  const irisCenterY = activeRig.irisCenterY;
+  const mouthCenterY = activeRig.mouthCenterY;
+  const eyeSpanX = activeRig.eyeSpanX;
+  const eyeSpanY = activeRig.eyeSpanY;
+  const accStyle = activeRig.accStyle;
+  const accSplitL = activeRig.accSplitL;
+  const accSplitR = activeRig.accSplitR;
+  const accEarSeamY = activeRig.accEarSeamY;
+  const accAhogeSeamY = activeRig.accAhogeSeamY;
+
   // Parent BodyDeformer -> Child NeckPivot (Cubism parent-child hierarchy)
   // The torso pivots around the bottom waist (0.50, 1.00); the neck joint at
-  // (0.50, 0.70) inherits the exact body displacement so head & neck never separate.
+  // (headCx, neckY) inherits the exact body displacement so head & neck never separate.
   const baz = rig.bodyAngleZ * 0.11;
   const cosBZ = Math.cos(baz);
   const sinBZ = Math.sin(baz);
   const bodyShiftX = rig.bodyAngleX * 0.036;
   const bodyYShift = breathY * 1.15 + rig.bounceY * 0.45 + ay * 0.008;
-  // Exact position of neck anchor (0.50, 0.70) after BodyDeformer
+  // Exact position of neck anchor (headCx, neckY) after BodyDeformer
   const neckAnchorW = 0.78;
-  const neckDx = -(-0.30) * sinBZ + bodyShiftX * neckAnchorW;
-  const neckDy = (-0.30) * (cosBZ - 1.0) + bodyYShift * neckAnchorW + rig.bounceY * 0.55;
+  const neckRelY = neckY - 1.0;
+  const neckDx = -neckRelY * sinBZ + bodyShiftX * neckAnchorW;
+  const neckDy = neckRelY * (cosBZ - 1.0) + bodyYShift * neckAnchorW + rig.bounceY * 0.55;
 
   // Cubism 5x5 Master Head Warp Deformer: project ONLY 25 control points once/frame
   // (25 divisions total instead of 228!), already roll-rotated, neck-translated, and
@@ -629,12 +832,12 @@ function submitMeshes(): void {
   const sinY = Math.sin(yaw);
   const cosP = Math.cos(pitch);
   const sinP = Math.sin(pitch);
-  const baseHeadX = HEAD_CX + neckDx;
-  const baseHeadY = NECK_Y + neckDy;
-  const rxCosZ = HEAD_RX * cosZ;
-  const rxSinZ = HEAD_RX * sinZ;
-  const ryCosZ = HEAD_RY * cosZ;
-  const rySinZ = HEAD_RY * sinZ;
+  const baseHeadX = headCx + neckDx;
+  const baseHeadY = neckY + neckDy;
+  const rxCosZ = headRx * cosZ;
+  const rxSinZ = headRx * sinZ;
+  const ryCosZ = headRy * cosZ;
+  const rySinZ = headRy * sinZ;
 
   for (let c = 0; c < 25; c++) {
     const ux = LATTICE_UX[c]!;
@@ -645,8 +848,8 @@ function submitMeshes(): void {
     const y2 = uy * cosP + z1 * sinP;
     const z2 = -uy * sinP + z1 * cosP;
     const persp = 1.0 / (1.0 - 0.11 * z2);
-    const lx = x1 * HEAD_RX * persp;
-    const ly = HEAD_CY - NECK_Y + y2 * HEAD_RY * persp;
+    const lx = x1 * headRx * persp;
+    const ly = headCy - neckY + y2 * headRy * persp;
     warpGridX[c] = (baseHeadX + (lx * cosZ - ly * sinZ)) * S;
     warpGridY[c] = (baseHeadY + (lx * sinZ + ly * cosZ)) * S;
   }
@@ -667,21 +870,33 @@ function submitMeshes(): void {
   const ahogeVal = rig.ahoge;
   const absAhogeVal = ahogeVal < 0 ? -ahogeVal : ahogeVal;
   const mouthScaleY = 0.88 + mouthOpen * 0.34;
-  const hB0 = rig.hairB0 * (0.020 * S);
-  const hB1 = rig.hairB1 * (0.036 * S);
-  const hB2 = rig.hairB2 * (0.044 * S);
-  const hB2Spread = (rig.hairB2 < 0 ? -rig.hairB2 : rig.hairB2) * (0.028 * S);
-  const hL0 = rig.hairL0 * (0.018 * S);
-  const hL1 = rig.hairL1 * (0.032 * S);
-  const hL2 = rig.hairL2 * (0.040 * S);
-  const hR0 = rig.hairR0 * (0.018 * S);
-  const hR1 = rig.hairR1 * (0.032 * S);
-  const hR2 = rig.hairR2 * (0.040 * S);
-  const bangsPx = rig.bangs * (0.026 * S);
+  const backSway = activeRig.hairBackSway;
+  const sideSway = activeRig.hairSideSway;
+  const bangsSway = activeRig.bangsSway;
+  const hB0 = rig.hairB0 * (0.020 * S * backSway);
+  const hB1 = rig.hairB1 * (0.036 * S * backSway);
+  const hB2 = rig.hairB2 * (0.044 * S * backSway);
+  const hB2Spread = (rig.hairB2 < 0 ? -rig.hairB2 : rig.hairB2) * (0.028 * S * backSway);
+  const hL0 = rig.hairL0 * (0.018 * S * sideSway);
+  const hL1 = rig.hairL1 * (0.032 * S * sideSway);
+  const hL2 = rig.hairL2 * (0.040 * S * sideSway);
+  const hR0 = rig.hairR0 * (0.018 * S * sideSway);
+  const hR1 = rig.hairR1 * (0.032 * S * sideSway);
+  const hR2 = rig.hairR2 * (0.040 * S * sideSway);
+  const bangsPx = rig.bangs * (0.026 * S * bangsSway);
 
   for (let sIdx = 0; sIdx < LAYER_COUNT; sIdx++) {
     const slot = slots[sIdx]!;
     if (slot.nodeId <= 0) continue;
+
+    // Optional layer absent in this character pack (e.g. short hair or no accessory)
+    if (slot.spec.vertexCount === 0) {
+      if (!slot.cleared) {
+        ui.setMesh(slot.nodeId, -1, EMPTY_BYTES);
+        slot.cleared = true;
+      }
+      continue;
+    }
 
     // Integer layer kind matches MIKA_MESH_ORDER:
     // 0:hairBack 1:body 2:headBase 3:blush 4:eyeSclera 5:eyeIris
@@ -774,7 +989,7 @@ function submitMeshes(): void {
     else if (sIdx === 7) dz = 0.025;
     else if (sIdx === 8 || sIdx === 9) dz = 0.03;
     else if (sIdx === 10) dz = 0.075;
-    else if (sIdx === 11) dz = -0.04;
+    else if (sIdx === 11) dz = accStyle === ACC_STYLE_GLASSES ? 0.055 : -0.04;
 
     const layerOffX = dz * dzUnitX + explodeDx * S;
     const layerOffY = dz * dzUnitY;
@@ -870,18 +1085,16 @@ function submitMeshes(): void {
         if (sIdx === 4) {
           const eo = gx < 0.5 ? leftEO : rightEO;
           const openScale = eo < 0.06 ? 0.06 : eo > 1.14 ? 1.14 : eo;
-          ry = 0.498 + (ry - 0.498) * openScale;
+          ry = eyeCenterY + (ry - eyeCenterY) * openScale;
         } else if (sIdx === 5) {
           const isLeft = gx < 0.5;
           const eo = isLeft ? leftEO : rightEO;
           const openScale = eo < 0.06 ? 0.06 : eo > 1.12 ? 1.12 : eo;
           const eyeXShift =
-            eyeBX < 0
-              ? eyeBX * (isLeft ? 0.015 : 0.011)
-              : eyeBX * (isLeft ? 0.011 : 0.015);
-          const eyeYShift = eyeBY < 0 ? eyeBY * 0.005 : eyeBY * 0.012;
+            eyeBX * eyeSpanX * (eyeBX < 0 ? (isLeft ? 0.015 : 0.011) : isLeft ? 0.011 : 0.015);
+          const eyeYShift = eyeBY * eyeSpanY * (eyeBY < 0 ? 0.005 : 0.012);
           rx += eyeXShift;
-          ry = 0.495 + (ry - 0.495) * openScale + eyeYShift * (openScale < 1 ? openScale : 1);
+          ry = irisCenterY + (ry - irisCenterY) * openScale + eyeYShift * (openScale < 1 ? openScale : 1);
         } else if (sIdx === 6) {
           if (!isHappy && !bothClosed) {
             const eo = gx < 0.5 ? leftEO : rightEO;
@@ -895,29 +1108,37 @@ function submitMeshes(): void {
               ry -= (0.14 - (dL < dR ? dL : dR)) * 0.095 * eyeSm;
             }
           } else {
-            ry = 0.498 + (ry - 0.498) * (isHappy ? 0.96 + eyeSm * 0.08 : 0.92);
+            ry = eyeCenterY + (ry - eyeCenterY) * (isHappy ? 0.96 + eyeSm * 0.08 : 0.92);
           }
         } else if (sIdx === 7) {
           const cOff = gx < 0.5 ? 0.5 - gx : gx - 0.5;
-          ry = 0.625 + (ry - 0.625) * mouthScaleY - mouthF * 0.015 * cOff;
+          ry = mouthCenterY + (ry - mouthCenterY) * mouthScaleY - mouthF * 0.015 * cOff;
         } else {
-          // accessory (cat ears + ahoge): zero-division tip weights locked at headband seam
-          if (gx < 0.37) {
-            const t = (0.36 - ry) * 4.0;
-            const earTip = t < 0 ? 0 : t > 1 ? 1 : t;
-            rx -= earFoldC * 0.028 * earTip;
-            ry += earFoldC * 0.036 * earTip;
-          } else if (gx > 0.66) {
-            const t = (0.36 - ry) * 4.0;
-            const earTip = t < 0 ? 0 : t > 1 ? 1 : t;
-            rx += earFoldC * 0.028 * earTip;
-            ry += earFoldC * 0.036 * earTip;
-          } else {
-            const t = (0.15 - ry) * 9.0909;
-            const ahogeTip = t < 0 ? 0 : t > 1 ? 1 : t;
-            rx += ahogeVal * 0.045 * ahogeTip;
-            ry += absAhogeVal * 0.010 * ahogeTip;
+          // accessory morph dispatched by character's accStyle
+          if (accStyle === ACC_STYLE_CAT_EARS_AHOGE || accStyle === ACC_STYLE_EARS_ONLY) {
+            if (gx < accSplitL) {
+              const t = (accEarSeamY - ry) * 4.0;
+              const earTip = t < 0 ? 0 : t > 1 ? 1 : t;
+              rx -= earFoldC * 0.028 * earTip;
+              ry += earFoldC * 0.036 * earTip;
+            } else if (gx > accSplitR) {
+              const t = (accEarSeamY - ry) * 4.0;
+              const earTip = t < 0 ? 0 : t > 1 ? 1 : t;
+              rx += earFoldC * 0.028 * earTip;
+              ry += earFoldC * 0.036 * earTip;
+            } else if (accStyle === ACC_STYLE_CAT_EARS_AHOGE) {
+              const t = (accAhogeSeamY - ry) * 9.0909;
+              const ahogeTip = t < 0 ? 0 : t > 1 ? 1 : t;
+              rx += ahogeVal * 0.045 * ahogeTip;
+              ry += absAhogeVal * 0.010 * ahogeTip;
+            }
+          } else if (accStyle === ACC_STYLE_HAT_RIGID) {
+            ry += rig.bounceY * 0.14 * (1.0 - gy);
+          } else if (accStyle === ACC_STYLE_HAIRPIN) {
+            const sway = ahogeVal * 0.018 * (1.0 - gy);
+            rx += sway;
           }
+          // ACC_STYLE_GLASSES & ACC_STYLE_NONE stay rigidly locked to head lattice
         }
 
         const fx = (rx - LATTICE_X0) * LATTICE_INV_X;
@@ -976,7 +1197,28 @@ export function stepLive2DEngine(dtMs: number): void {
   // Drain hardware bridge every frame (zero-alloc callback):
   //   1. Raw zero-slop hardware touch (`pointerX`, `pointerY`, `pointerDown`) from m5_pocket_app
   //   2. Real BMI270 6-axis IMU (`accelX/Y`, `gyroX/Y`) from m5stack-firmware services.c
+  //   3. Dynamic character pack updates (`charGen`, `charRig`, `charMesh0..11`, `charTexHandles`)
   syncHardwareSensors();
+
+  const charUpdate = consumeBridgeCharacterUpdate();
+  if (charUpdate !== null) {
+    if (charUpdate.isBuiltInDefault || !charUpdate.pack) {
+      restoreDefaultLive2DCharacter({ index: charUpdate.index, count: charUpdate.count });
+    } else {
+      loadLive2DCharacterPack(charUpdate.pack, charUpdate.texHandles, {
+        index: charUpdate.index,
+        count: charUpdate.count,
+      });
+    }
+  } else {
+    const hc = hwCharCount();
+    const hi = hwCharIndex();
+    if (hc !== activeCharCount || hi !== activeCharIndex) {
+      activeCharCount = hc;
+      activeCharIndex = hi;
+      localCharGen++;
+    }
+  }
 
   if (hwHasPointerBridge()) {
     const down = hwPointerActive();
@@ -1259,6 +1501,10 @@ export function stepLive2DEngine(dtMs: number): void {
 
 export function getLive2DStateSnapshot() {
   return {
+    characterId: activePack.id,
+    characterName: activePack.name,
+    characterIndex: activeCharIndex,
+    characterCount: activeCharCount,
     mood: rig.mood,
     motion: rig.motion,
     angleX: rig.angleX,

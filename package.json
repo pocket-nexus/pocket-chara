@@ -11,6 +11,7 @@
     "build:bundles": "node tools/build-bundles.mjs",
     "bake:character": "python3 tools/bake-live2d-mesh.py",
     "decompose": "node tools/nano-banana-decompose.mjs",
+    "push:char": "bun tools/push-char.mjs",
     "sim": "node tools/sim/serve.mjs",
     "sim:build": "node tools/sim/serve.mjs --build-only",
     "test": "bun test ./tests/live2d.test.ts"

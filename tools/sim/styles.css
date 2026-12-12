@@ -383,3 +383,53 @@ body {
   border: 1px solid var(--border);
   display: block;
 }
+
+.char-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.char-btn {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.char-btn:hover {
+  border-color: var(--accent);
+}
+
+.char-btn.active {
+  background: rgba(91, 108, 255, 0.24);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.pak-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.pak-dropzone:hover,
+.pak-dropzone.dragover {
+  border-color: var(--accent);
+  background: rgba(91, 108, 255, 0.12);
+  color: var(--text);
+}

@@ -1,0 +1,55 @@
+{
+  "id": "mika",
+  "name": "Mika",
+  "rig": {
+    "headCx": 0.5,
+    "headCy": 0.46,
+    "headRx": 0.22,
+    "headRy": 0.25,
+    "neckY": 0.7,
+    "eyeCenterY": 0.498,
+    "irisCenterY": 0.495,
+    "mouthCenterY": 0.625,
+    "accStyle": "cat_ears_ahoge",
+    "accSplitL": 0.37,
+    "accSplitR": 0.66,
+    "hairBackSway": 1.0,
+    "hairSideSway": 1.0,
+    "bangsSway": 1.0,
+    "eyeBox": [
+      0.30113636363636365,
+      0.4147727272727273,
+      0.6988636363636364,
+      0.5681818181818182
+    ],
+    "mouthBox": [
+      0.42045454545454547,
+      0.5681818181818182,
+      0.5795454545454546,
+      0.6818181818181818
+    ],
+    "blushBox": [
+      0.3181818181818182,
+      0.5,
+      0.6818181818181818,
+      0.625
+    ]
+  },
+  "metrics": {
+    "vertices": 114,
+    "triangles": 84,
+    "activeAreaPct": 165.7,
+    "psramBytes1x": 303104,
+    "pakBytesStopwatch": 307200,
+    "pakBytesTab5": 1216512,
+    "lineartRgb": [
+      85,
+      63,
+      82
+    ]
+  },
+  "paks": {
+    "stopwatch": "assets/characters/mika/mika-stopwatch.l2d.pak",
+    "tab5": "assets/characters/mika/mika-tab5.l2d.pak"
+  }
+}

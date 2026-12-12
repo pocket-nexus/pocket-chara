@@ -13,6 +13,8 @@ import importlib.util
 import json
 import math
 import os
+import struct
+import zlib
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -20,6 +22,7 @@ _spec = importlib.util.spec_from_file_location("bake_character", Path(__file__).
 _bc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_bc)
 chromakey_despill = _bc.chromakey_despill
+chromakey_despill_adaptive = _bc.chromakey_despill_adaptive
 draw_blink_eyes = _bc.draw_blink_eyes
 draw_blush = _bc.draw_blush
 draw_mouth_shy = _bc.draw_mouth_shy
@@ -28,6 +31,37 @@ draw_particle_heart = _bc.draw_particle_heart
 draw_particle_star = _bc.draw_particle_star
 extract_diff_layer = _bc.extract_diff_layer
 make_sclera_iris_lash = _bc.make_sclera_iris_lash
+sample_lineart_color = _bc.sample_lineart_color
+
+L2D_PAK_MAGIC = 0x5044324C  # 'L2DP' LE
+L2D_PAK_VERSION = 1
+
+CANONICAL_LAYERS = [
+    "hairBack",
+    "body",
+    "headBase",
+    "blush",
+    "eyeSclera",
+    "eyeIris",
+    "eyeLash",
+    "mouth",
+    "hairLeft",
+    "hairRight",
+    "hairFront",
+    "accessory",
+]
+
+ACC_STYLE_MAP = {
+    "none": 0,
+    "cat_ears_ahoge": 1,
+    "ears_only": 2,
+    "hat_rigid": 3,
+    "glasses": 4,
+    "hairpin": 5,
+}
+
+THEME_MAP = {"midnight": 0, "sakura": 1, "ocean": 2}
+PHYSICS_MAP = {"soft": 0, "balanced": 1, "bouncy": 2}
 
 
 def tight_bbox(im: Image.Image, alpha_thresh: int = 8, pad: int = 6) -> tuple[int, int, int, int]:
@@ -445,74 +479,362 @@ def save_dual(
         p2.save(out_dual / f"{stem}@2x{ext}", "PNG")
 
 
+def has_visible_pixels(im: Image.Image | None, alpha_thresh: int = 16, min_pixels: int = 24) -> bool:
+    if im is None:
+        return False
+    a = im.getchannel("A")
+    hist = a.histogram()
+    return sum(hist[alpha_thresh + 1 :]) >= min_pixels
+
+
+def encode_pocket_pixels(im: Image.Image, psm: int) -> bytes:
+    """Encode an RGBA image into exact PocketJS texture bytes (PSM_4444=2 or PSM_8888=3)."""
+    rgba = im.convert("RGBA")
+    raw = rgba.tobytes()
+    if psm == 3:
+        return raw
+    if psm == 2:
+        # PocketJS PSM_4444 LE u16: [R:0..3, G:4..7, B:8..11, A:12..15]
+        out = bytearray((len(raw) // 4) * 2)
+        j = 0
+        for i in range(0, len(raw), 4):
+            r4 = raw[i] >> 4
+            g4 = raw[i + 1] >> 4
+            b4 = raw[i + 2] >> 4
+            a4 = raw[i + 3] >> 4
+            out[j] = r4 | (g4 << 4)
+            out[j + 1] = b4 | (a4 << 4)
+            j += 2
+        return bytes(out)
+    raise ValueError(f"Unsupported PSM {psm}")
+
+
+def write_l2d_pak(
+    out_path: Path,
+    slug: str,
+    display_name: str,
+    scale2x: bool,
+    rig_floats: list[float],
+    meshes: dict[str, dict],
+    tex_entries: list[tuple[int, int, Image.Image]],
+) -> int:
+    """
+    Write a self-contained `.l2d.pak` v1 binary matching `src/live2d/character_pack.plain.ts`
+    and `programs/stopwatch/main/live2d_chars.c`.
+    """
+    assert len(rig_floats) == 24
+    body = bytearray()
+
+    # 16..40: id (24B null-padded ASCII)
+    id_bytes = slug.encode("ascii", errors="ignore")[:23]
+    body.extend(id_bytes + b"\x00" * (24 - len(id_bytes)))
+    # 40..64: display name (24B null-padded UTF-8)
+    name_bytes = display_name.encode("utf-8")[:23]
+    body.extend(name_bytes + b"\x00" * (24 - len(name_bytes)))
+
+    # 64..160: 24 x f32 rig block
+    for f in rig_floats:
+        body.extend(struct.pack("<f", float(f)))
+
+    # 160..164: meshCount, texCount
+    body.extend(struct.pack("<HH", len(CANONICAL_LAYERS), len(tex_entries)))
+
+    # Mesh descriptors (4-byte aligned)
+    for layer_idx, key in enumerate(CANONICAL_LAYERS):
+        m = meshes.get(key)
+        if not m or len(m.get("verts", [])) == 0:
+            body.extend(struct.pack("<BBHHH4f", layer_idx, 255, 0, 0, 0, 0.0, 0.0, 0.0, 0.0))
+            continue
+        verts = m["verts"]
+        indices = m["indices"]
+        full_indices = m.get("fullIndices") or []
+        bx = m["box"]
+        body.extend(
+            struct.pack(
+                "<BBHHH4f",
+                layer_idx,
+                int(m.get("texSlot", layer_idx)),
+                len(verts),
+                len(indices),
+                len(full_indices),
+                float(bx[0]),
+                float(bx[1]),
+                float(bx[2]),
+                float(bx[3]),
+            )
+        )
+        for v in verts:
+            body.extend(struct.pack("<6f", *(float(x) for x in v)))
+        for idx in indices:
+            body.extend(struct.pack("<H", int(idx)))
+        for idx in full_indices:
+            body.extend(struct.pack("<H", int(idx)))
+        while (16 + len(body)) % 4 != 0:
+            body.append(0)
+
+    # Texture table (each header + pixels aligned to 4 bytes)
+    for tex_slot, psm, im in tex_entries:
+        while (16 + len(body)) % 4 != 0:
+            body.append(0)
+        pixels = encode_pocket_pixels(im, psm)
+        w, h = im.size
+        body.extend(struct.pack("<BBHHHII", tex_slot, psm, w, h, 0, len(pixels), 0))
+        body.extend(pixels)
+
+    total_size = 16 + len(body)
+    crc = zlib.crc32(body) & 0xFFFFFFFF
+    flags = 1 if scale2x else 0
+    prefix = struct.pack("<IHHII", L2D_PAK_MAGIC, L2D_PAK_VERSION, flags, total_size, crc)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(prefix + bytes(body))
+    return total_size
+
+
+def auto_estimate_face_boxes(
+    rgba_head: Image.Image,
+    rgba_body: Image.Image,
+    raw_master: Image.Image,
+    raw_head: Image.Image,
+) -> dict:
+    """
+    Estimate anime humanoid head/neck/eye/mouth/blush normalized coordinates from
+    the head & body alpha masks + master-vs-head_base facial feature diff.
+    """
+    w, h = rgba_head.size
+    hx0, hy0, hx1, hy1 = tight_bbox(rgba_head, alpha_thresh=16, pad=0)
+    bx0, by0, bx1, by1 = tight_bbox(rgba_body, alpha_thresh=16, pad=0)
+
+    head_cx = ((hx0 + hx1) * 0.5) / w
+    head_cy = ((hy0 + hy1) * 0.5) / h
+    head_rx = max(0.14, min(0.32, ((hx1 - hx0) * 0.52) / w))
+    head_ry = max(0.16, min(0.34, ((hy1 - hy0) * 0.46) / h))
+    neck_y = max(0.55, min(0.85, (hy1 / h) * 0.65 + (by0 / h) * 0.35 + 0.04))
+
+    # Measure facial feature band by diffing master vs skin-inpainted head_base inside lower head
+    fx0 = int(hx0 + (hx1 - hx0) * 0.14)
+    fx1 = int(hx1 - (hx1 - hx0) * 0.14)
+    fy0 = int(hy0 + (hy1 - hy0) * 0.36)
+    fy1 = int(hy0 + (hy1 - hy0) * 0.94)
+    mp = raw_master.convert("RGB").load()
+    hp = raw_head.convert("RGB").load()
+    row_energy = [0.0] * max(1, fy1 - fy0)
+    for y in range(fy0, fy1):
+        e = 0.0
+        for x in range(fx0, fx1, 2):
+            r, g, b = mp[x, y]
+            hr, hg, hb = hp[x, y]
+            d = abs(r - hr) + abs(g - hg) + abs(b - hb)
+            if d > 55:
+                e += d
+        row_energy[y - fy0] = e
+
+    # Find eye peak in upper 58% of face band
+    upper_end = max(2, int(len(row_energy) * 0.58))
+    best_eye_i = max(range(upper_end), key=lambda i: row_energy[i]) if upper_end > 0 else upper_end // 2
+    eye_cy = (fy0 + best_eye_i) / h
+    face_w = (hx1 - hx0) / w
+    face_h = (hy1 - hy0) / h
+    eye_half_w = max(0.15, min(0.24, face_w * 0.47))
+    eye_half_h = max(0.055, min(0.10, face_h * 0.145))
+
+    eye_box = [
+        round(max(0.05, head_cx - eye_half_w), 4),
+        round(max(0.15, eye_cy - eye_half_h), 4),
+        round(min(0.95, head_cx + eye_half_w), 4),
+        round(min(0.80, eye_cy + eye_half_h), 4),
+    ]
+
+    # Mouth sits below eyes (~62% between eye_cy and chin hy1/h)
+    chin_y = hy1 / h
+    mouth_cy = eye_cy + (chin_y - eye_cy) * 0.58
+    mouth_half_w = max(0.065, min(0.11, face_w * 0.19))
+    mouth_half_h = max(0.045, min(0.075, face_h * 0.105))
+    mouth_box = [
+        round(max(0.20, head_cx - mouth_half_w), 4),
+        round(max(eye_box[3] - 0.01, mouth_cy - mouth_half_h), 4),
+        round(min(0.80, head_cx + mouth_half_w), 4),
+        round(min(0.92, mouth_cy + mouth_half_h), 4),
+    ]
+
+    blush_cy = eye_box[3] + (mouth_box[1] - eye_box[3]) * 0.35
+    blush_half_w = max(0.14, min(0.22, face_w * 0.43))
+    blush_half_h = max(0.045, min(0.08, face_h * 0.115))
+    blush_box = [
+        round(max(0.10, head_cx - blush_half_w), 4),
+        round(max(0.20, blush_cy - blush_half_h), 4),
+        round(min(0.90, head_cx + blush_half_w), 4),
+        round(min(0.88, blush_cy + blush_half_h), 4),
+    ]
+
+    return {
+        "headCx": round(head_cx, 4),
+        "headCy": round(head_cy, 4),
+        "headRx": round(head_rx, 4),
+        "headRy": round(head_ry, 4),
+        "neckY": round(neck_y, 4),
+        "eyeBox": eye_box,
+        "mouthBox": mouth_box,
+        "blushBox": blush_box,
+    }
+
+
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(
+        description="Bake decomposed anime humanoid layers into ArtMeshes, dual-density PNGs, and .l2d.pak files."
+    )
     ap.add_argument("--raw-dir", default="assets/raw")
-    ap.add_argument("--name", default="mika")
-    ap.add_argument("--out-dir", default="assets/characters/mika")
-    ap.add_argument("--ts-out", default="src/live2d/mika_meshes.ts")
+    ap.add_argument("--name", default="mika", help="Character slug (ASCII, e.g. mika, sora)")
+    ap.add_argument("--display-name", default=None, help="Display name shown on device UI")
+    ap.add_argument("--out-dir", default=None, help="Output directory (default: assets/characters/<name>)")
+    ap.add_argument("--rig", default=None, help="Optional JSON file overriding anchors/physics/accStyle")
+    ap.add_argument("--chroma", default="auto", choices=["auto", "green", "magenta", "cyan"])
+    ap.add_argument("--acc-style", default=None, choices=list(ACC_STYLE_MAP.keys()))
+    ap.add_argument("--theme", default=None, choices=list(THEME_MAP.keys()))
+    ap.add_argument("--physics", default=None, choices=list(PHYSICS_MAP.keys()))
+    ap.add_argument("--ts-out", default=None, help="Optional TypeScript mesh output (used for built-in Mika)")
+    ap.add_argument("--pak-out", default=None, help="Directory to write <name>-stopwatch.l2d.pak and <name>-tab5.l2d.pak")
     args = ap.parse_args()
 
+    slug = args.name.strip().lower()
+    display_name = args.display_name or slug.replace("_", " ").replace("-", " ").title()
     raw_dir = Path(args.raw_dir)
-    out_dir = Path(args.out_dir)
+    out_dir = Path(args.out_dir) if args.out_dir else Path("assets/characters") / slug
+    pak_out_dir = Path(args.pak_out) if args.pak_out else out_dir
     out_1x = out_dir / "images"
     out_2x = out_dir / "images_2x"
     out_dual = out_dir / "images_dual"
     for d in (out_1x, out_2x, out_dual):
         d.mkdir(parents=True, exist_ok=True)
 
-    def load_raw(stem: str) -> Image.Image:
-        for ext in (".png", ".jpg", ".jpeg"):
-            p = raw_dir / f"{args.name}_{stem}{ext}"
-            if p.exists():
-                return Image.open(p).convert("RGB")
-        raise FileNotFoundError(f"Missing raw layer {args.name}_{stem}")
+    # Load optional rig overrides (from --rig or <raw-dir>/rig_overrides.json or <out-dir>/rig_overrides.json)
+    rig_overrides: dict = {}
+    candidate_rigs = [Path(args.rig)] if args.rig else [
+        raw_dir / f"{slug}_rig.json",
+        raw_dir / "rig_overrides.json",
+        out_dir / "rig_overrides.json",
+    ]
+    for rp in candidate_rigs:
+        if rp.exists():
+            rig_overrides = json.loads(rp.read_text())
+            print(f"   Loaded rig overrides from {rp}")
+            break
 
-    print("1. Loading Nano Banana 3 raw layers...")
+    def load_raw_opt(stem: str) -> Image.Image | None:
+        for cand in (f"{slug}_{stem}", stem):
+            for ext in (".png", ".jpg", ".jpeg", ".webp"):
+                p = raw_dir / f"{cand}{ext}"
+                if p.exists():
+                    return Image.open(p).convert("RGB")
+        return None
+
+    def load_raw(stem: str) -> Image.Image:
+        im = load_raw_opt(stem)
+        if im is None:
+            raise FileNotFoundError(f"Missing required raw layer: {raw_dir}/{slug}_{stem}.(png|jpg)")
+        return im
+
+    print(f"1. Loading decomposed raw layers for '{display_name}' ({slug}) from {raw_dir}...")
     raw_master = load_raw("master")
-    raw_happy = load_raw("expr_happy")
-    raw_hair_back = load_raw("hair_back")
+    raw_happy = load_raw_opt("expr_happy")
+    raw_blink = load_raw_opt("expr_blink")
+    raw_hair_back = load_raw_opt("hair_back")
     raw_body = load_raw("body")
     raw_head = load_raw("head_base")
-    raw_sides = load_raw("hair_sides")
+    raw_sides = load_raw_opt("hair_sides")
+    raw_hair_left = load_raw_opt("hair_left")
+    raw_hair_right = load_raw_opt("hair_right")
     raw_front = load_raw("hair_front")
-    raw_acc = load_raw("accessory")
+    raw_acc = load_raw_opt("accessory")
     W, H = raw_master.size
 
-    print("2. Chroma-keying & despilling full structural layers...")
-    rgba_hair_back = chromakey_despill(raw_hair_back)
-    rgba_body = chromakey_despill(raw_body)
-    rgba_head = chromakey_despill(raw_head)
-    rgba_sides = chromakey_despill(raw_sides)
-    rgba_front = chromakey_despill(raw_front)
-    rgba_acc = chromakey_despill(raw_acc)
+    def key_layer(im: Image.Image | None) -> Image.Image | None:
+        if im is None:
+            return None
+        if im.size != (W, H):
+            im = im.resize((W, H), Image.Resampling.LANCZOS)
+        return chromakey_despill_adaptive(im, chroma=args.chroma)
 
-    # Split side hair cleanly left / right
-    rgba_hair_left_full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    rgba_hair_left_full.paste(rgba_sides.crop((0, 0, W // 2, H)), (0, 0))
-    rgba_hair_right_full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    rgba_hair_right_full.paste(rgba_sides.crop((W // 2, 0, W, H)), (W // 2, 0))
+    print(f"2. Adaptive border-connected chromakeying (chroma={args.chroma})...")
+    rgba_hair_back = key_layer(raw_hair_back)
+    rgba_body = key_layer(raw_body)
+    rgba_head = key_layer(raw_head)
+    rgba_front = key_layer(raw_front)
+    rgba_acc = key_layer(raw_acc)
 
-    # Extract pixel-aligned eyes & expressions in normalized coordinates
-    STAGE_REF = 352.0
-    eye_box = (106 / STAGE_REF, 146 / STAGE_REF, (106 + 140) / STAGE_REF, (146 + 54) / STAGE_REF)
-    mouth_box = (148 / STAGE_REF, 200 / STAGE_REF, (148 + 56) / STAGE_REF, (200 + 40) / STAGE_REF)
-    blush_box = (112 / STAGE_REF, 176 / STAGE_REF, (112 + 128) / STAGE_REF, (176 + 44) / STAGE_REF)
+    if raw_hair_left is not None and raw_hair_right is not None:
+        rgba_hair_left_full = key_layer(raw_hair_left)
+        rgba_hair_right_full = key_layer(raw_hair_right)
+    elif raw_sides is not None:
+        rgba_sides = key_layer(raw_sides)
+        rgba_hair_left_full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        rgba_hair_left_full.paste(rgba_sides.crop((0, 0, W // 2, H)), (0, 0))
+        rgba_hair_right_full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        rgba_hair_right_full.paste(rgba_sides.crop((W // 2, 0, W, H)), (W // 2, 0))
+    else:
+        rgba_hair_left_full = None
+        rgba_hair_right_full = None
 
-    print("3. Extracting pixel-aligned eyes, mouths, blush & particles...")
-    eye_sclera, eye_iris, eye_lash = make_sclera_iris_lash(raw_master, raw_head, eye_box)
-    eyes_happy = extract_diff_layer(raw_happy, raw_head, eye_box, threshold_lo=16.0, threshold_hi=45.0)
-    eyes_blink = draw_blink_eyes((128, 64))
-    mouth_calm = extract_diff_layer(raw_master, raw_head, mouth_box, threshold_lo=14.0, threshold_hi=36.0)
-    mouth_happy = extract_diff_layer(raw_happy, raw_head, mouth_box, threshold_lo=14.0, threshold_hi=38.0)
-    mouth_surprised = draw_mouth_surprised((64, 64))
-    mouth_shy = draw_mouth_shy((64, 64))
+    # Auto-detect face boxes & rig anchors, preserving exact Mika defaults when baking Mika without overrides
+    if slug == "mika" and not rig_overrides:
+        STAGE_REF = 352.0
+        auto_rig = {
+            "headCx": 0.50,
+            "headCy": 0.46,
+            "headRx": 0.22,
+            "headRy": 0.25,
+            "neckY": 0.70,
+            "eyeBox": [106 / STAGE_REF, 146 / STAGE_REF, (106 + 140) / STAGE_REF, (146 + 54) / STAGE_REF],
+            "mouthBox": [148 / STAGE_REF, 200 / STAGE_REF, (148 + 56) / STAGE_REF, (200 + 40) / STAGE_REF],
+            "blushBox": [112 / STAGE_REF, 176 / STAGE_REF, (112 + 128) / STAGE_REF, (176 + 44) / STAGE_REF],
+            "accStyle": "cat_ears_ahoge",
+        }
+    else:
+        auto_rig = auto_estimate_face_boxes(rgba_head, rgba_body, raw_master, raw_head)
+        auto_rig["accStyle"] = "cat_ears_ahoge" if has_visible_pixels(rgba_acc) else "none"
+
+    cfg = {**auto_rig, **rig_overrides}
+    if args.acc_style is not None:
+        cfg["accStyle"] = args.acc_style
+    if args.theme is not None:
+        cfg["defaultTheme"] = args.theme
+    if args.physics is not None:
+        cfg["defaultPhysics"] = args.physics
+
+    eye_box = tuple(float(x) for x in cfg["eyeBox"])
+    mouth_box = tuple(float(x) for x in cfg["mouthBox"])
+    blush_box = tuple(float(x) for x in cfg["blushBox"])
+
+    print("3. Extracting color-agnostic eyes, mouths, blush & adaptive expressions...")
+    raw_head_resized = raw_head.resize((W, H), Image.Resampling.LANCZOS) if raw_head.size != (W, H) else raw_head
+    eye_sclera, eye_iris, eye_lash = make_sclera_iris_lash(raw_master, raw_head_resized, eye_box)
+    line_rgb = sample_lineart_color(eye_lash)
+
+    if raw_happy is not None:
+        raw_happy_r = raw_happy.resize((W, H), Image.Resampling.LANCZOS) if raw_happy.size != (W, H) else raw_happy
+        eyes_happy = extract_diff_layer(raw_happy_r, raw_head_resized, eye_box, threshold_lo=16.0, threshold_hi=45.0)
+        mouth_happy = extract_diff_layer(raw_happy_r, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=38.0)
+    else:
+        # Procedural happy '^_^' eyes & smiling mouth matching sampled lineart color
+        eyes_happy = draw_blink_eyes((128, 64), line_rgb=line_rgb).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        mouth_happy = draw_mouth_shy((64, 64), line_rgb=line_rgb)
+
+    if raw_blink is not None:
+        raw_blink_r = raw_blink.resize((W, H), Image.Resampling.LANCZOS) if raw_blink.size != (W, H) else raw_blink
+        eyes_blink = extract_diff_layer(raw_blink_r, raw_head_resized, eye_box, threshold_lo=16.0, threshold_hi=45.0)
+    else:
+        eyes_blink = draw_blink_eyes((128, 64), line_rgb=line_rgb)
+
+    mouth_calm = extract_diff_layer(raw_master, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=36.0)
+    mouth_surprised = draw_mouth_surprised((64, 64), line_rgb=line_rgb)
+    mouth_shy = draw_mouth_shy((64, 64), line_rgb=line_rgb)
     blush = draw_blush((64, 32))
     p_heart = draw_particle_heart((32, 32))
     p_star = draw_particle_star((32, 32))
 
-    # Tight-crop structural layers to eliminate empty transparent bounding-box waste!
-    def crop_structural(im: Image.Image) -> tuple[Image.Image, tuple[float, float, float, float]]:
+    def crop_structural(im: Image.Image | None) -> tuple[Image.Image | None, tuple[float, float, float, float]]:
+        if not has_visible_pixels(im):
+            return None, (0.0, 0.0, 0.0, 0.0)
         x0, y0, x1, y1 = tight_bbox(im, alpha_thresh=8, pad=8)
         cropped = im.crop((x0, y0, x1, y1))
         return cropped, (x0 / W, y0 / H, x1 / W, y1 / H)
@@ -526,9 +848,7 @@ def main():
     c_hair_front, box_hair_front = crop_structural(rgba_front)
     c_acc, box_acc = crop_structural(rgba_acc)
 
-    # Build eroded opaque foreground occlusion mask (headBase U body U hairFront) in full W x H space
-    # so `hairBack` never wastes rasterizer cycles shading pixels solidly hidden behind the
-    # face, bangs, and torso during normal interaction (while keeping `fullIndices` for Explode mode).
+    # Foreground occlusion mask for back-hair overdraw pruning
     fg_occ = Image.new("L", (W, H), 0)
     ha = rgba_head.getchannel("A").load()
     ba = rgba_body.getchannel("A").load()
@@ -538,16 +858,26 @@ def main():
         for x in range(W):
             if ha[x, y] >= 240 or ba[x, y] >= 240 or hfa[x, y] >= 240:
                 fa[x, y] = 255
-    # Erode generously (~3.5% of stage width = ~15 px safety margin on 428px screen)
-    # to absorb max +/-30 deg head turn + bounce + breath with zero seam bleed.
     k = max(3, int(round(W * 0.035 / 2)) | 1)
     fg_occ = fg_occ.filter(ImageFilter.MinFilter(k)).filter(ImageFilter.MinFilter(k))
 
-    # Layer export specs: (key, filename, image, size_1x, psm, builder_fn)
+    acc_style_str = str(cfg.get("accStyle", "none"))
+    acc_style_code = ACC_STYLE_MAP.get(acc_style_str, 0)
+    acc_split_l = float(cfg.get("accSplitL", 0.37))
+    acc_split_r = float(cfg.get("accSplitR", 0.66))
+
+    def build_acc_mesh(im: Image.Image) -> dict:
+        if acc_style_code in (1, 2):
+            ranges = [(0.0, acc_split_l), (acc_split_l, acc_split_r), (acc_split_r, 1.0)]
+            return build_split_subquads_mesh(im, box_acc, ranges, alpha_thresh=16, pad=3)
+        return build_occluded_pruned_grid_mesh(im, box_acc, 2, 2, None, pad_frac=0.035)
+
+    # Layer export specs: (tex_slot, key, filename, image, size_1x, psm, builder_fn)
     mesh_specs = [
         (
+            0,
             "hairBack",
-            "mika_hair_back.png",
+            f"{slug}_hair_back.png",
             c_hair_back,
             (128, 128),
             2,
@@ -563,48 +893,54 @@ def main():
             ),
         ),
         (
+            1,
             "body",
-            "mika_body.png",
+            f"{slug}_body.png",
             c_body,
             (128, 64),
             2,
             lambda im: build_occluded_pruned_grid_mesh(im, box_body, 2, 2, None, pad_frac=0.035),
         ),
         (
+            2,
             "headBase",
-            "mika_head_base.png",
+            f"{slug}_head_base.png",
             c_head,
             (128, 128),
             2,
             lambda im: build_occluded_pruned_grid_mesh(im, box_head, 2, 3, None, pad_frac=0.035),
         ),
         (
+            3,
             "blush",
-            "mika_blush.png",
+            f"{slug}_blush.png",
             blush,
             (64, 32),
             3,
             lambda im: build_split_subquads_mesh(im, blush_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=14, pad=2),
         ),
         (
+            4,
             "eyeSclera",
-            "mika_eye_sclera.png",
+            f"{slug}_eye_sclera.png",
             eye_sclera,
             (128, 64),
             2,
             lambda im: build_split_subquads_mesh(im, eye_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=16, pad=2),
         ),
         (
+            5,
             "eyeIris",
-            "mika_eye_iris.png",
+            f"{slug}_eye_iris.png",
             eye_iris,
             (128, 64),
             3,
             lambda im: build_split_subquads_mesh(im, eye_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=16, pad=2),
         ),
         (
+            6,
             "eyeLash",
-            "mika_eye_lash.png",
+            f"{slug}_eye_lash.png",
             eye_lash,
             (128, 64),
             2,
@@ -618,8 +954,9 @@ def main():
             ),
         ),
         (
+            7,
             "mouth",
-            "mika_mouth_calm.png",
+            f"{slug}_mouth_calm.png",
             mouth_calm,
             (64, 64),
             2,
@@ -634,70 +971,95 @@ def main():
             ),
         ),
         (
+            8,
             "hairLeft",
-            "mika_hair_left.png",
+            f"{slug}_hair_left.png",
             c_hair_left,
             (64, 128),
             2,
             lambda im: build_silhouette_strip_mesh(im, box_hair_left, 1, 3, pad_frac=0.04),
         ),
         (
+            9,
             "hairRight",
-            "mika_hair_right.png",
+            f"{slug}_hair_right.png",
             c_hair_right,
             (64, 128),
             2,
             lambda im: build_silhouette_strip_mesh(im, box_hair_right, 1, 3, pad_frac=0.04),
         ),
         (
+            10,
             "hairFront",
-            "mika_hair_front.png",
+            f"{slug}_hair_front.png",
             c_hair_front,
             (128, 128),
             2,
             lambda im: build_occluded_pruned_grid_mesh(im, box_hair_front, 2, 2, None, pad_frac=0.035),
         ),
         (
+            11,
             "accessory",
-            "mika_accessory.png",
-            c_acc,
+            f"{slug}_accessory.png",
+            c_acc if acc_style_code != 0 else None,
             (128, 64),
             2,
-            lambda im: build_split_subquads_mesh(
-                im,
-                box_acc,
-                [(0.0, 0.37), (0.37, 0.66), (0.66, 1.0)],
-                alpha_thresh=16,
-                pad=3,
-            ),
+            build_acc_mesh,
         ),
     ]
 
     extra_textures = [
-        ("mika_eyes_happy.png", eyes_happy, (128, 64), 2),
-        ("mika_eyes_blink.png", eyes_blink, (128, 64), 2),
-        ("mika_mouth_happy.png", mouth_happy, (64, 64), 2),
-        ("mika_mouth_surprised.png", mouth_surprised, (64, 64), 2),
-        ("mika_mouth_shy.png", mouth_shy, (64, 64), 2),
+        (12, f"{slug}_eyes_happy.png", eyes_happy, (128, 64), 2),
+        (13, f"{slug}_eyes_blink.png", eyes_blink, (128, 64), 2),
+        (14, f"{slug}_mouth_happy.png", mouth_happy, (64, 64), 2),
+        (15, f"{slug}_mouth_surprised.png", mouth_surprised, (64, 64), 2),
+        (16, f"{slug}_mouth_shy.png", mouth_shy, (64, 64), 2),
+    ]
+    particle_textures = [
         ("particle_heart.png", p_heart, (32, 32), 2),
         ("particle_star.png", p_star, (32, 32), 2),
     ]
 
     images_manifest: dict[str, dict] = {}
     meshes: dict[str, dict] = {}
+    pak_tex_1x: list[tuple[int, int, Image.Image]] = []
+    pak_tex_2x: list[tuple[int, int, Image.Image]] = []
     total_psram_1x = 0
     total_tris = 0
     total_verts = 0
     total_area_frac = 0.0
+    layer_mask = 0
+    expr_mask = 0
 
-    for key, fname, im, sz, psm, builder in mesh_specs:
+    for tex_slot, key, fname, im, sz, psm, builder in mesh_specs:
+        if im is None:
+            meshes[key] = {
+                "texture": "",
+                "texSlot": 255,
+                "box": [0.0, 0.0, 0.0, 0.0],
+                "verts": [],
+                "indices": [],
+                "cellsKept": 0,
+                "cellsTotal": 0,
+                "screenAreaFrac": 0.0,
+            }
+            print(f"   {key:10s}: (absent / optional layer omitted)")
+            continue
         save_dual(im, sz, out_1x, out_2x, out_dual, fname)
+        im_1x = im.resize(sz, Image.Resampling.LANCZOS)
+        w2, h2 = min(512, sz[0] * 2), min(512, sz[1] * 2)
+        im_2x = im.resize((w2, h2), Image.Resampling.LANCZOS)
+        pak_tex_1x.append((tex_slot, psm, im_1x))
+        pak_tex_2x.append((tex_slot, psm, im_2x))
+
         images_manifest[f"images/{fname}"] = {"psm": psm, "linear": False}
         bpp = 4 if psm == 3 else 2
         total_psram_1x += sz[0] * sz[1] * bpp
         mesh = builder(im)
         mesh["texture"] = fname
+        mesh["texSlot"] = tex_slot
         meshes[key] = mesh
+        layer_mask |= 1 << tex_slot
         total_tris += len(mesh["indices"]) // 3
         total_verts += len(mesh["verts"])
         total_area_frac += mesh["screenAreaFrac"]
@@ -711,70 +1073,171 @@ def main():
             f"| area={mesh['screenAreaFrac']*100:4.1f}%"
         )
 
-    for fname, im, sz, psm in extra_textures:
+    for tex_slot, fname, im, sz, psm in extra_textures:
         save_dual(im, sz, out_1x, out_2x, out_dual, fname)
+        im_1x = im.resize(sz, Image.Resampling.LANCZOS)
+        w2, h2 = min(512, sz[0] * 2), min(512, sz[1] * 2)
+        im_2x = im.resize((w2, h2), Image.Resampling.LANCZOS)
+        pak_tex_1x.append((tex_slot, psm, im_1x))
+        pak_tex_2x.append((tex_slot, psm, im_2x))
+        expr_mask |= 1 << (tex_slot - 12)
         images_manifest[f"images/{fname}"] = {"psm": psm, "linear": False}
         bpp = 4 if psm == 3 else 2
         total_psram_1x += sz[0] * sz[1] * bpp
 
+    for fname, im, sz, psm in particle_textures:
+        save_dual(im, sz, out_1x, out_2x, out_dual, fname)
+        images_manifest[f"images/{fname}"] = {"psm": psm, "linear": False}
+
     (out_dir / "images.json").write_text(json.dumps(images_manifest, indent=2) + "\n")
 
-    # Emit TypeScript mesh definitions (`src/live2d/mika_meshes.ts`)
-    ts_path = Path(args.ts_out)
-    ts_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        "// GENERATED by tools/bake-live2d-mesh.py — pruned 2D Live2D ArtMeshes for Mika.",
-        "// Each vertex stores [nx, ny, u, v, gx, gy]:",
-        "//   (nx, ny): rest position in normalized [0..1] stage coordinates",
-        "//   (u, v):   tight-cropped texture UV in [0..1]",
-        "//   (gx, gy): local part grid coordinates in [0..1] for deformer weighting",
-        "",
-        "export type MikaMeshKey =",
-        "  | " + "\n  | ".join(f'"{k}"' for k in meshes.keys()) + ";",
-        "",
-        "export interface ArtMeshSpec {",
-        "  readonly key: MikaMeshKey;",
-        "  readonly texture: string;",
-        "  readonly box: readonly [number, number, number, number];",
-        "  readonly vertexCount: number;",
-        "  readonly indexCount: number;",
-        "  /** Packed 6 floats per vertex: [nx, ny, u, v, gx, gy] */",
-        "  readonly restVerts: readonly number[];",
-        "  readonly indices: readonly number[];",
-        "  readonly fullIndices?: readonly number[];",
-        "}",
-        "",
-        "export const MIKA_MESH_ORDER: readonly MikaMeshKey[] = [",
-        "  " + ", ".join(f'"{k}"' for k in meshes.keys()) + ",",
-        "];",
-        "",
-        "export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {",
-    ]
-    for k, m in meshes.items():
-        flat_verts: list[float] = []
-        for v in m["verts"]:
-            flat_verts.extend(v)
-        lines.append(f"  {k}: {{")
-        lines.append(f'    key: "{k}",')
-        lines.append(f'    texture: "{m["texture"]}",')
-        lines.append(f"    box: [{', '.join(str(x) for x in m['box'])}],")
-        lines.append(f"    vertexCount: {len(m['verts'])},")
-        lines.append(f"    indexCount: {len(m['indices'])},")
-        lines.append(f"    restVerts: [{', '.join(str(x) for x in flat_verts)}],")
-        lines.append(f"    indices: [{', '.join(str(x) for x in m['indices'])}],")
-        if m.get("fullIndices"):
-            lines.append(f"    fullIndices: [{', '.join(str(x) for x in m['fullIndices'])}],")
-        lines.append("  },")
-    lines.append("};")
-    lines.append("")
-    ts_path.write_text("\n".join(lines))
+    # Assemble 24-float rig config for `.l2d.pak` and `character.json`
+    eye_center_y = float(cfg.get("eyeCenterY", (eye_box[1] + eye_box[3]) * 0.5))
+    iris_center_y = float(cfg.get("irisCenterY", eye_center_y - 0.003))
+    mouth_center_y = float(cfg.get("mouthCenterY", (mouth_box[1] + mouth_box[3]) * 0.5))
+    acc_ear_seam_y = float(cfg.get("accEarSeamY", box_acc[3] if c_acc is not None else 0.36))
+    acc_ahoge_seam_y = float(cfg.get("accAhogeSeamY", (box_acc[1] + box_acc[3]) * 0.45 if c_acc is not None else 0.15))
+    if slug == "mika" and not rig_overrides:
+        eye_center_y, iris_center_y, mouth_center_y = 0.498, 0.495, 0.625
+        acc_ear_seam_y, acc_ahoge_seam_y = 0.36, 0.15
 
-    # Render composite + ArtMesh wireframe verification image
+    hair_back_sway = float(cfg.get("hairBackSway", 1.0 if c_hair_back is not None else 0.0))
+    hair_side_sway = float(cfg.get("hairSideSway", 1.0 if (c_hair_left is not None or c_hair_right is not None) else 0.0))
+    bangs_sway = float(cfg.get("bangsSway", 1.0))
+    default_theme_code = THEME_MAP.get(str(cfg.get("defaultTheme", "midnight")), 0)
+    default_phys_code = PHYSICS_MAP.get(str(cfg.get("defaultPhysics", "balanced")), 1)
+    eye_span_x = float(cfg.get("eyeSpanX", 1.0))
+    eye_span_y = float(cfg.get("eyeSpanY", 1.0))
+
+    rig_floats = [
+        float(cfg["headCx"]),
+        float(cfg["headCy"]),
+        float(cfg["headRx"]),
+        float(cfg["headRy"]),
+        float(cfg["neckY"]),
+        eye_center_y,
+        iris_center_y,
+        mouth_center_y,
+        acc_split_l,
+        acc_split_r,
+        acc_ear_seam_y,
+        acc_ahoge_seam_y,
+        float(acc_style_code),
+        hair_back_sway,
+        hair_side_sway,
+        bangs_sway,
+        float(default_theme_code),
+        float(default_phys_code),
+        eye_span_x,
+        eye_span_y,
+        float(layer_mask),
+        float(expr_mask),
+        0.0,
+        0.0,
+    ]
+
+    # Write self-contained `.l2d.pak` v1 binaries for StopWatch (@1x) and Tab5 (@2x)
+    pak_sw = pak_out_dir / f"{slug}-stopwatch.l2d.pak"
+    pak_t5 = pak_out_dir / f"{slug}-tab5.l2d.pak"
+    sz_sw = write_l2d_pak(pak_sw, slug, display_name, False, rig_floats, meshes, pak_tex_1x)
+    sz_t5 = write_l2d_pak(pak_t5, slug, display_name, True, rig_floats, meshes, pak_tex_2x)
+
+    # Save complete character.json metadata for Agent QA & tooling
+    char_meta = {
+        "id": slug,
+        "name": display_name,
+        "rig": {
+            "headCx": rig_floats[0],
+            "headCy": rig_floats[1],
+            "headRx": rig_floats[2],
+            "headRy": rig_floats[3],
+            "neckY": rig_floats[4],
+            "eyeCenterY": eye_center_y,
+            "irisCenterY": iris_center_y,
+            "mouthCenterY": mouth_center_y,
+            "accStyle": acc_style_str,
+            "accSplitL": acc_split_l,
+            "accSplitR": acc_split_r,
+            "hairBackSway": hair_back_sway,
+            "hairSideSway": hair_side_sway,
+            "bangsSway": bangs_sway,
+            "eyeBox": list(eye_box),
+            "mouthBox": list(mouth_box),
+            "blushBox": list(blush_box),
+        },
+        "metrics": {
+            "vertices": total_verts,
+            "triangles": total_tris,
+            "activeAreaPct": round(total_area_frac * 100.0, 1),
+            "psramBytes1x": total_psram_1x,
+            "pakBytesStopwatch": sz_sw,
+            "pakBytesTab5": sz_t5,
+            "lineartRgb": list(line_rgb),
+        },
+        "paks": {
+            "stopwatch": str(pak_sw),
+            "tab5": str(pak_t5),
+        },
+    }
+    (out_dir / "character.json").write_text(json.dumps(char_meta, indent=2) + "\n")
+
+    # Optional TypeScript mesh definitions (used for built-in default Mika)
+    if args.ts_out:
+        ts_path = Path(args.ts_out)
+        ts_path.parent.mkdir(parents=True, exist_ok=True)
+        lines = [
+            f"// GENERATED by tools/bake-live2d-mesh.py — pruned 2D Live2D ArtMeshes for {display_name}.",
+            "// Each vertex stores [nx, ny, u, v, gx, gy]:",
+            "//   (nx, ny): rest position in normalized [0..1] stage coordinates",
+            "//   (u, v):   tight-cropped texture UV in [0..1]",
+            "//   (gx, gy): local part grid coordinates in [0..1] for deformer weighting",
+            "",
+            "export type MikaMeshKey =",
+            "  | " + "\n  | ".join(f'"{k}"' for k in meshes.keys()) + ";",
+            "",
+            "export interface ArtMeshSpec {",
+            "  readonly key: MikaMeshKey;",
+            "  readonly texture: string;",
+            "  readonly box: readonly [number, number, number, number];",
+            "  readonly vertexCount: number;",
+            "  readonly indexCount: number;",
+            "  /** Packed 6 floats per vertex: [nx, ny, u, v, gx, gy] */",
+            "  readonly restVerts: readonly number[];",
+            "  readonly indices: readonly number[];",
+            "  readonly fullIndices?: readonly number[];",
+            "}",
+            "",
+            "export const MIKA_MESH_ORDER: readonly MikaMeshKey[] = [",
+            "  " + ", ".join(f'"{k}"' for k in meshes.keys()) + ",",
+            "];",
+            "",
+            "export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {",
+        ]
+        for k, m in meshes.items():
+            flat_verts: list[float] = []
+            for v in m["verts"]:
+                flat_verts.extend(v)
+            lines.append(f"  {k}: {{")
+            lines.append(f'    key: "{k}",')
+            lines.append(f'    texture: "{m["texture"]}",')
+            lines.append(f"    box: [{', '.join(str(x) for x in m['box'])}],")
+            lines.append(f"    vertexCount: {len(m['verts'])},")
+            lines.append(f"    indexCount: {len(m['indices'])},")
+            lines.append(f"    restVerts: [{', '.join(str(x) for x in flat_verts)}],")
+            lines.append(f"    indices: [{', '.join(str(x) for x in m['indices'])}],")
+            if m.get("fullIndices"):
+                lines.append(f"    fullIndices: [{', '.join(str(x) for x in m['fullIndices'])}],")
+            lines.append("  },")
+        lines.append("};")
+        lines.append("")
+        ts_path.write_text("\n".join(lines))
+
+    # Render QA previews: 1) composite + ArtMesh wireframe + rig anchor overlay, 2) 4x3 layer inspection grid
     STAGE = 420
     comp = Image.new("RGBA", (STAGE, STAGE), (16, 18, 34, 255))
     wire = Image.new("RGBA", (STAGE, STAGE), (16, 18, 34, 255))
     for k, m in meshes.items():
-        if k == "blush":
+        if k == "blush" or not m["texture"]:
             continue
         im = Image.open(out_1x / m["texture"]).convert("RGBA")
         x0 = int(round(m["box"][0] * STAGE))
@@ -806,15 +1269,50 @@ def main():
             p2 = (vs[idxs[t + 2]][0] * STAGE, vs[idxs[t + 2]][1] * STAGE)
             wd.line([p0, p1, p2, p0], fill=col, width=1)
 
+    # Draw head ellipse, neck line & eye/mouth anchor boxes for Agent visual QA
+    hcx, hcy, hrx, hry, ny_ref = rig_floats[0], rig_floats[1], rig_floats[2], rig_floats[3], rig_floats[4]
+    wd.ellipse(
+        [(hcx - hrx) * STAGE, (hcy - hry) * STAGE, (hcx + hrx) * STAGE, (hcy + hry) * STAGE],
+        outline=(80, 255, 180, 220),
+        width=2,
+    )
+    wd.line([(0.25 * STAGE, ny_ref * STAGE), (0.75 * STAGE, ny_ref * STAGE)], fill=(255, 220, 80, 220), width=2)
+
     preview = Image.new("RGBA", (STAGE * 2 + 24, STAGE + 16), (10, 12, 22, 255))
     preview.alpha_composite(comp, (8, 8))
     preview.alpha_composite(wire, (STAGE + 16, 8))
     preview.save(out_dir / "preview_mesh_wireframe.png", "PNG")
+    comp.save(out_dir / "preview_composite.png", "PNG")
+
+    # 4x3 layer inspection contact sheet for Agent QA
+    CELL = 160
+    grid = Image.new("RGBA", (CELL * 4, CELL * 3), (18, 22, 34, 255))
+    gd = ImageDraw.Draw(grid)
+    for idx, key in enumerate(CANONICAL_LAYERS):
+        gx = (idx % 4) * CELL
+        gy = (idx // 4) * CELL
+        # Checkerboard backing to spot chroma halo / leftover pixels immediately
+        for cy in range(0, CELL, 16):
+            for cx in range(0, CELL, 16):
+                c = (32, 36, 52, 255) if ((cx // 16 + cy // 16) % 2 == 0) else (24, 28, 42, 255)
+                gd.rectangle([gx + cx, gy + cy, gx + cx + 15, gy + cy + 15], fill=c)
+        m = meshes[key]
+        if m["texture"]:
+            tile = Image.open(out_1x / m["texture"]).convert("RGBA")
+            tile.thumbnail((CELL - 12, CELL - 24), Image.Resampling.LANCZOS)
+            ox = gx + (CELL - tile.width) // 2
+            oy = gy + 18 + (CELL - 24 - tile.height) // 2
+            grid.alpha_composite(tile, (ox, oy))
+        gd.rectangle([gx, gy, gx + CELL - 1, gy + CELL - 1], outline=(70, 82, 115, 255))
+        gd.text((gx + 6, gy + 3), key, fill=(230, 236, 255, 255))
+    grid.save(out_dir / "preview_layers_grid.png", "PNG")
 
     print(
-        f"\nDone! Baked {len(meshes)} ArtMeshes: {total_verts} vertices, {total_tris} triangles total.\n"
-        f"Total active mesh screen area = {total_area_frac*100:.1f}% of 1 stage (vs ~1200% before -> {12.0/max(0.1, total_area_frac):.1f}x less fillrate!).\n"
-        f"Total 1x PSRAM = {total_psram_1x / 1024:.1f} KiB ({total_psram_1x / (1024 * 1024):.2f} MiB)."
+        f"\nDone! Baked '{display_name}' ({len([m for m in meshes.values() if m['verts']])} active ArtMeshes): "
+        f"{total_verts} verts, {total_tris} tris, {total_area_frac*100:.1f}% active screen area.\n"
+        f"  StopWatch pak: {pak_sw} ({sz_sw / 1024:.1f} KiB @1x)\n"
+        f"  Tab5 pak:      {pak_t5} ({sz_t5 / 1024:.1f} KiB @2x)\n"
+        f"  QA previews:   {out_dir / 'preview_layers_grid.png'} & {out_dir / 'preview_mesh_wireframe.png'}"
     )
 
 

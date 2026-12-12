@@ -13,6 +13,13 @@ import {
 } from "perceus-ui/browser";
 import stopwatchApp from "../../src/stopwatch/app.tsx";
 import tab5App from "../../src/tab5/app.tsx";
+import {
+  L2D_LAYER_COUNT,
+  L2D_TEX_SLOT_COUNT,
+  decodePakTextureToRgba,
+  parseL2dPak,
+  type ParsedL2dPak,
+} from "../../src/live2d/character_pack.plain.ts";
 
 type TargetDevice = "stopwatch" | "tab5";
 type RuntimeMode = "wasm" | "js";
@@ -91,7 +98,37 @@ const el = {
   mInstrs: document.getElementById("m-instrs")!,
   mGc: document.getElementById("m-gc")!,
   mNodes: document.getElementById("m-nodes")!,
+  charList: document.getElementById("char-list")!,
+  pakDropzone: document.getElementById("pak-dropzone")!,
+  pakFileInput: document.getElementById("pak-file-input") as HTMLInputElement,
+  pakDropLabel: document.getElementById("pak-drop-label")!,
+  assetDesc: document.getElementById("asset-desc")!,
+  layerPreview: document.getElementById("layer-preview") as HTMLImageElement,
 };
+
+interface SimCharacterEntry {
+  id: string;
+  name: string;
+  isBuiltInDefault: boolean;
+  pakUrlSw?: string | null;
+  pakUrlT5?: string | null;
+  previewGrid?: string | null;
+  parsed?: ParsedL2dPak;
+  texUrls?: Map<number, string>;
+}
+
+const simRoster: SimCharacterEntry[] = [
+  {
+    id: "mika",
+    name: "Mika",
+    isBuiltInDefault: true,
+    previewGrid: "/preview_layers_grid.png",
+  },
+];
+let activeCharIdx = 0;
+let bridgeCharGen = 0;
+let simApActive = false;
+const PAK_TEXTURE_BASE = 220;
 
 let activeDevice: TargetDevice = "stopwatch";
 let activeMode: RuntimeMode = "wasm";
@@ -121,37 +158,144 @@ function flashLed(node: HTMLElement, cls: string, ms: number): void {
   else sfxTimer = id;
 }
 
+function encodeMeshForBridge(parsed: ParsedL2dPak, layerIdx: number): number[] {
+  const m = parsed.pack.meshes[layerIdx];
+  if (!m || m.vertexCount === 0) return [0, 0, 0, 255, 0, 0, 0, 0];
+  const full = m.fullIndices ?? [];
+  return [
+    m.vertexCount,
+    m.indexCount,
+    full.length,
+    m.texSlot,
+    m.box[0],
+    m.box[1],
+    m.box[2],
+    m.box[3],
+    ...m.restVerts,
+    ...m.indices,
+    ...full,
+  ];
+}
+
+function encodeRigForBridge(parsed: ParsedL2dPak): number[] {
+  const r = parsed.pack.rig;
+  return [
+    r.headCx,
+    r.headCy,
+    r.headRx,
+    r.headRy,
+    r.neckY,
+    r.eyeCenterY,
+    r.irisCenterY,
+    r.mouthCenterY,
+    r.accSplitL,
+    r.accSplitR,
+    r.accEarSeamY,
+    r.accAhogeSeamY,
+    r.accStyle,
+    r.hairBackSway,
+    r.hairSideSway,
+    r.bangsSway,
+    r.defaultTheme,
+    r.defaultPhysics,
+    r.eyeSpanX,
+    r.eyeSpanY,
+    r.layerMask,
+    r.exprMask,
+    0,
+    0,
+  ];
+}
+
+function decodePakTexturesToDataUrls(parsed: ParsedL2dPak): Map<number, string> {
+  const map = new Map<number, string>();
+  const canvas = document.createElement("canvas");
+  for (const tex of parsed.textures) {
+    canvas.width = tex.width;
+    canvas.height = tex.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) continue;
+    const rgba = decodePakTextureToRgba(tex);
+    const imgData = new ImageData(new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength), tex.width, tex.height);
+    ctx.putImageData(imgData, 0, 0);
+    map.set(tex.texSlot, canvas.toDataURL("image/png"));
+  }
+  return map;
+}
+
 function installM5Bridge(textureMap: Record<string, number>): void {
+  let publishedGen = -1;
   (globalThis as Record<string, unknown>).m5 = {
     textures(bind: (name: string, handle: number) => void) {
       for (const [k, v] of Object.entries(textureMap)) {
         bind(k, v);
       }
     },
-    sync(cbNum?: (name: string, val: number) => void) {
-      if (!cbNum) return;
-      const now = new Date();
-      const t = performance.now() * 0.001;
-      cbNum("hour", now.getHours());
-      cbNum("minute", now.getMinutes());
-      cbNum("batteryPct", 92);
-      cbNum("charging", 0);
+    sync(
+      cbNum?: (name: string, val: number) => void,
+      cbTxt?: (name: string, val: string) => void,
+      cbArr?: (name: string, val: number[]) => void,
+    ) {
+      if (cbNum) {
+        const now = new Date();
+        const t = performance.now() * 0.001;
+        cbNum("hour", now.getHours());
+        cbNum("minute", now.getMinutes());
+        cbNum("batteryPct", 92);
+        cbNum("charging", 0);
 
-      let ax = Number(el.imuX.value);
-      let ay = Number(el.imuY.value);
-      if (el.imuWave.checked) {
-        ax = Math.sin(t * 1.35) * 0.52;
-        ay = Math.cos(t * 0.95) * 0.25;
+        let ax = Number(el.imuX.value);
+        let ay = Number(el.imuY.value);
+        if (el.imuWave.checked) {
+          ax = Math.sin(t * 1.35) * 0.52;
+          ay = Math.cos(t * 0.95) * 0.25;
+        }
+        cbNum("accelX", ax);
+        cbNum("accelY", ay);
+        cbNum("accelZ", Math.sqrt(Math.max(0.05, 1 - ax * ax - ay * ay)));
+        cbNum("charCount", simRoster.length);
+        cbNum("charIndex", activeCharIdx);
+        cbNum("charApActive", simApActive ? 1 : 0);
       }
-      cbNum("accelX", ax);
-      cbNum("accelY", ay);
-      cbNum("accelZ", Math.sqrt(Math.max(0.05, 1 - ax * ax - ay * ay)));
+      if (cbTxt) {
+        const cur = simRoster[activeCharIdx] ?? simRoster[0]!;
+        cbTxt("charId", cur.id);
+        cbTxt("charName", cur.name);
+        cbTxt("charApSsid", activeDevice === "stopwatch" ? "M5StopWatch-Sim" : "M5Tab5-Sim");
+        cbTxt("charApUrl", "http://192.168.4.1");
+      }
+      if (publishedGen !== bridgeCharGen) {
+        publishedGen = bridgeCharGen;
+        const cur = simRoster[activeCharIdx] ?? simRoster[0]!;
+        if (!cur.isBuiltInDefault && cur.parsed && cbArr) {
+          const handles = new Array<number>(L2D_TEX_SLOT_COUNT).fill(-1);
+          for (const tex of cur.parsed.textures) {
+            handles[tex.texSlot] = PAK_TEXTURE_BASE + tex.texSlot;
+          }
+          cbArr("charRig", encodeRigForBridge(cur.parsed));
+          cbArr("charTexHandles", handles);
+          for (let i = 0; i < L2D_LAYER_COUNT; i++) {
+            cbArr(`charMesh${i}`, encodeMeshForBridge(cur.parsed, i));
+          }
+        }
+        if (cbNum) {
+          cbNum("charGen", bridgeCharGen);
+        }
+      }
     },
     request(cmd: string) {
       if (cmd.startsWith("vibrate")) {
         flashLed(el.ledVibe, "flash-vibe", 180);
       } else if (cmd.startsWith("tone")) {
         flashLed(el.ledSfx, "flash-sfx", 180);
+      } else if (cmd === "char next") {
+        void selectCharacterIndex((activeCharIdx + 1) % simRoster.length);
+      } else if (cmd === "char prev") {
+        void selectCharacterIndex((activeCharIdx + simRoster.length - 1) % simRoster.length);
+      } else if (cmd === "char ap_start") {
+        simApActive = true;
+      } else if (cmd === "char ap_stop") {
+        simApActive = false;
       }
     },
   };
@@ -291,7 +435,23 @@ async function mountCurrent(): Promise<void> {
 
   const viewport = VIEWPORTS[activeDevice];
   const artifacts = await loadDeviceArtifacts(activeDevice);
-  installM5Bridge(artifacts.textures);
+  const curChar = simRoster[activeCharIdx] ?? simRoster[0]!;
+  let effectiveStylesJson = artifacts.stylesJson;
+  const effectiveTextures = { ...artifacts.textures };
+
+  if (!curChar.isBuiltInDefault && curChar.parsed && curChar.texUrls) {
+    const parsedStyles = JSON.parse(artifacts.stylesJson) as { images?: Array<{ id: number; path: string }> };
+    const imgs = parsedStyles.images ? [...parsedStyles.images] : [];
+    for (const [slotIdx, dataUrl] of curChar.texUrls.entries()) {
+      const id = PAK_TEXTURE_BASE + slotIdx;
+      imgs.push({ id, path: dataUrl });
+      effectiveTextures[`${curChar.id}_slot_${slotIdx}`] = id;
+    }
+    parsedStyles.images = imgs;
+    effectiveStylesJson = JSON.stringify(parsedStyles);
+  }
+
+  installM5Bridge(effectiveTextures);
 
   let fpsFrames = 0;
   let fpsLastMs = performance.now();
@@ -303,8 +463,8 @@ async function mountCurrent(): Promise<void> {
       rootEl: el.screen,
       viewport,
       tickHz: TICK_HZ,
-      stylesJson: artifacts.stylesJson,
-      textures: artifacts.textures,
+      stylesJson: effectiveStylesJson,
+      textures: effectiveTextures,
       onFrame: (stats) => {
         fpsFrames += 1;
         const now = performance.now();
@@ -461,5 +621,149 @@ el.btnImuReset.addEventListener("click", () => {
   updateImuLabels();
 });
 
+function renderCharacterRoster(): void {
+  el.charList.replaceChildren();
+  simRoster.forEach((entry, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = idx === activeCharIdx ? "char-btn active" : "char-btn";
+    btn.textContent = entry.isBuiltInDefault ? `${entry.name} (Built-in)` : `${entry.name} (.l2d.pak)`;
+    btn.addEventListener("click", () => {
+      void selectCharacterIndex(idx);
+    });
+    el.charList.appendChild(btn);
+  });
+}
+
+async function selectCharacterIndex(idx: number): Promise<void> {
+  if (idx < 0 || idx >= simRoster.length) return;
+  const entry = simRoster[idx]!;
+  if (!entry.isBuiltInDefault && !entry.parsed) {
+    const url = (activeDevice === "tab5" && entry.pakUrlT5) ? entry.pakUrlT5 : (entry.pakUrlSw ?? entry.pakUrlT5);
+    if (url) {
+      const res = await fetch(url, { cache: "no-store" });
+      if (res.ok) {
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        entry.parsed = parseL2dPak(bytes);
+        entry.texUrls = decodePakTexturesToDataUrls(entry.parsed);
+      }
+    }
+  }
+  activeCharIdx = idx;
+  bridgeCharGen++;
+  if (!entry.isBuiltInDefault && activeMode === "wasm") {
+    // WASM sandbox isolates globalThis.m5; switch to Browser JS for live custom .l2d.pak preview
+    activeMode = "js";
+  }
+  if (entry.previewGrid) {
+    el.layerPreview.src = entry.previewGrid;
+    el.layerPreview.style.display = "block";
+  } else {
+    el.layerPreview.style.display = "none";
+  }
+  if (entry.parsed) {
+    const kb = (entry.parsed.rawBytes.byteLength / 1024).toFixed(1);
+    const activeMeshes = entry.parsed.pack.meshes.filter((m) => m.vertexCount > 0).length;
+    el.assetDesc.textContent = `${entry.name} (${entry.id}) · ${activeMeshes} ArtMeshes · ${kb} KiB .l2d.pak`;
+  } else {
+    el.assetDesc.textContent =
+      "12 pruned ArtMeshes baked to tight power-of-two PocketJS textures (~300 KiB @1x StopWatch · ~1.2 MiB @2x Tab5).";
+  }
+  renderCharacterRoster();
+  await mountCurrent();
+}
+
+async function loadDroppedPakFile(file: File): Promise<void> {
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const parsed = parseL2dPak(bytes);
+    const texUrls = decodePakTexturesToDataUrls(parsed);
+    const existingIdx = simRoster.findIndex((c) => !c.isBuiltInDefault && c.id === parsed.pack.id);
+    const entry: SimCharacterEntry = {
+      id: parsed.pack.id,
+      name: parsed.pack.name,
+      isBuiltInDefault: false,
+      parsed,
+      texUrls,
+      previewGrid: null,
+    };
+    let targetIdx: number;
+    if (existingIdx >= 0) {
+      simRoster[existingIdx] = entry;
+      targetIdx = existingIdx;
+    } else {
+      simRoster.push(entry);
+      targetIdx = simRoster.length - 1;
+    }
+    el.pakDropLabel.textContent = `Loaded ${parsed.pack.name} (${(bytes.byteLength / 1024).toFixed(1)} KiB)`;
+    await selectCharacterIndex(targetIdx);
+  } catch (err) {
+    el.pakDropLabel.textContent = `Invalid .l2d.pak: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+el.pakFileInput.addEventListener("change", () => {
+  const file = el.pakFileInput.files?.[0];
+  if (file) void loadDroppedPakFile(file);
+  el.pakFileInput.value = "";
+});
+
+el.pakDropzone.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  el.pakDropzone.classList.add("dragover");
+});
+el.pakDropzone.addEventListener("dragleave", () => {
+  el.pakDropzone.classList.remove("dragover");
+});
+el.pakDropzone.addEventListener("drop", (e) => {
+  e.preventDefault();
+  el.pakDropzone.classList.remove("dragover");
+  const file = e.dataTransfer?.files?.[0];
+  if (file) void loadDroppedPakFile(file);
+});
+
+async function discoverLocalCharacters(): Promise<void> {
+  try {
+    const res = await fetch("/api/characters", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      characters?: Array<{
+        id: string;
+        name: string;
+        stopwatchPak: string | null;
+        tab5Pak: string | null;
+        previewGrid: string | null;
+      }>;
+    };
+    for (const c of data.characters ?? []) {
+      if (c.id === "mika") {
+        // Also expose Mika's .l2d.pak entry so users can test .l2d.pak decode directly
+        simRoster.push({
+          id: "mika_pak",
+          name: `${c.name} Pak`,
+          isBuiltInDefault: false,
+          pakUrlSw: c.stopwatchPak,
+          pakUrlT5: c.tab5Pak,
+          previewGrid: c.previewGrid,
+        });
+      } else {
+        simRoster.push({
+          id: c.id,
+          name: c.name,
+          isBuiltInDefault: false,
+          pakUrlSw: c.stopwatchPak,
+          pakUrlT5: c.tab5Pak,
+          previewGrid: c.previewGrid,
+        });
+      }
+    }
+  } catch {
+    // Ignore when serving static build without API
+  }
+  renderCharacterRoster();
+}
+
 updateImuLabels();
+renderCharacterRoster();
+void discoverLocalCharacters();
 void mountCurrent();

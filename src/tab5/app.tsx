@@ -7,7 +7,7 @@
  *   - Right 280x360: clean Expression (6), Motion (4), and Rig/IMU controls
  */
 
-import { Text, View, defineApp, type Focus, type GestureEvent, type Sub } from "perceus-ui";
+import { Show, Text, View, defineApp, type Focus, type GestureEvent, type Sub } from "perceus-ui";
 import { Live2DStage } from "../shared/Live2DStage";
 import {
   createInitialModel,
@@ -22,7 +22,9 @@ import {
   stageTouchMove,
   stageTouchStart,
   stepAppFrame,
+  switchCharacter,
   syncClockBattery,
+  toggleCharUploadAp,
   toggleExplode,
   toggleImu,
   type Live2DAppModel,
@@ -50,6 +52,10 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
   const timeLabel = `${pad2(m.hour)}:${pad2(m.minute)}`;
   const physLabel = m.physicsLevel === 0 ? "Soft" : m.physicsLevel === 2 ? "Bouncy" : "Balanced";
   const themeLabel = m.theme === "sakura" ? "Sakura" : m.theme === "ocean" ? "Ocean" : "Midnight";
+  const charMeta =
+    m.charCount > 1 ? `Character ${m.charIndex + 1} / ${m.charCount}` : "Live2D Rig Viewer";
+  const apSsidText = m.charApSsid ? m.charApSsid : "M5Tab5-Live2D";
+  const apUrlText = m.charApUrl ? m.charApUrl : "http://192.168.4.1";
 
   return (
     <View
@@ -73,14 +79,51 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
         class="w-[280px] h-[360px] bg-[#12162A] flex flex-col justify-between p-4"
         debugName="tab5-studio-panel"
       >
-        {/* Header */}
-        <View class="w-[248px] h-[34px] flex flex-row items-center justify-between">
+        {/* Header + Character Switcher */}
+        <View class="w-[248px] h-[36px] flex flex-row items-center justify-between">
           <View class="flex flex-col">
-            <Text class="text-base font-bold text-white">Mika</Text>
-            <Text class="text-xs text-[#94A1C8]">Live2D Rig Viewer</Text>
+            <Text class="text-base font-bold text-white">{m.charName}</Text>
+            <Text class="text-xs text-[#94A1C8]">{charMeta}</Text>
           </View>
-          <Text class="text-xs font-bold text-[#D6DFFF]">{timeLabel}</Text>
+          <View class="flex flex-row items-center gap-1.5">
+            <View
+              class="w-[26px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
+              debugName="tab5-char-prev"
+              onPress={() => switchCharacter(-1)}
+            >
+              <Text class="text-xs font-bold text-[#DCE4FF]">&lt;</Text>
+            </View>
+            <View
+              class="w-[26px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
+              debugName="tab5-char-next"
+              onPress={() => switchCharacter(1)}
+            >
+              <Text class="text-xs font-bold text-[#DCE4FF]">&gt;</Text>
+            </View>
+            <View
+              class={
+                m.charApActive
+                  ? "w-[54px] h-[26px] rounded-[8px] bg-[#2D7A5E] flex items-center justify-center"
+                  : "w-[54px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
+              }
+              debugName="tab5-char-ap"
+              onPress={() => toggleCharUploadAp(m)}
+            >
+              <Text class="text-xs font-bold text-white">
+                {m.charApActive ? "AP" : "Load"}
+              </Text>
+            </View>
+          </View>
         </View>
+
+        <Show when={m.charApActive}>
+          <View
+            class="w-[248px] h-[36px] rounded-[9px] bg-[#16273A] border border-[#3B79A8] flex flex-col justify-center px-2.5"
+            debugName="tab5-ap-banner"
+          >
+            <Text class="text-xs font-bold text-white">{`${apSsidText} · ${apUrlText}`}</Text>
+          </View>
+        </Show>
 
         {/* 6 Expressions (3x2 Grid) */}
         <View class="w-[248px] flex flex-col gap-1.5">

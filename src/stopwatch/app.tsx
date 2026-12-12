@@ -27,7 +27,9 @@ import {
   stageTouchMove,
   stageTouchStart,
   stepAppFrame,
+  switchCharacter,
   syncClockBattery,
+  toggleCharUploadAp,
   toggleDrawer,
   toggleExplode,
   toggleImu,
@@ -58,6 +60,10 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
   const exprLabel = moodLabel(m.mood);
   const physLabel = m.physicsLevel === 0 ? "Soft" : m.physicsLevel === 2 ? "Bouncy" : "Balanced";
   const themeLabel = m.theme === "sakura" ? "Sakura" : m.theme === "ocean" ? "Ocean" : "Midnight";
+  const charHeader =
+    m.charCount > 1 ? `${m.charName} (${m.charIndex + 1}/${m.charCount})` : `${m.charName}`;
+  const apSsidText = m.charApSsid ? m.charApSsid : "M5StopWatch";
+  const apUrlText = m.charApUrl ? m.charApUrl : "http://192.168.4.1";
 
   return (
     <View
@@ -81,22 +87,63 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
         <Text class="text-xs font-bold text-[#FF9EC0]">{exprLabel}</Text>
       </View>
 
-      {/* Optional Translucent Controls Sheet (hidden by default so Mika stays 100% unobstructed) */}
+      {/* Optional Translucent Controls Sheet (hidden by default so character stays 100% unobstructed) */}
       <Show when={m.drawerOpen}>
         <View
-          class="absolute left-[48px] top-[64px] w-[370px] h-[356px] rounded-[24px] bg-[#0E1122EE] border border-[#FFFFFF24] flex flex-col justify-between p-4"
+          class="absolute left-[48px] top-[58px] w-[370px] h-[366px] rounded-[24px] bg-[#0E1122EE] border border-[#FFFFFF24] flex flex-col justify-between p-4"
           debugName="sw-drawer"
         >
-          <View class="w-[338px] h-[28px] flex flex-row items-center justify-between">
-            <Text class="text-base font-bold text-white">Mika Live2D</Text>
-            <View
-              class="w-[62px] h-[26px] rounded-[13px] bg-[#222845] flex items-center justify-center"
-              debugName="sw-drawer-close"
-              onPress={() => toggleDrawer(m)}
-            >
-              <Text class="text-xs font-bold text-white">Done</Text>
+          <View class="w-[338px] h-[30px] flex flex-row items-center justify-between">
+            <View class="flex flex-row items-center gap-1.5">
+              <View
+                class="w-[28px] h-[28px] rounded-[14px] bg-[#1B2038] flex items-center justify-center"
+                debugName="sw-char-prev"
+                onPress={() => switchCharacter(-1)}
+              >
+                <Text class="text-xs font-bold text-[#DCE4FF]">&lt;</Text>
+              </View>
+              <Text class="text-sm font-bold text-white">{charHeader}</Text>
+              <View
+                class="w-[28px] h-[28px] rounded-[14px] bg-[#1B2038] flex items-center justify-center"
+                debugName="sw-char-next"
+                onPress={() => switchCharacter(1)}
+              >
+                <Text class="text-xs font-bold text-[#DCE4FF]">&gt;</Text>
+              </View>
+            </View>
+            <View class="flex flex-row items-center gap-1.5">
+              <View
+                class={
+                  m.charApActive
+                    ? "w-[68px] h-[26px] rounded-[13px] bg-[#2D7A5E] flex items-center justify-center"
+                    : "w-[68px] h-[26px] rounded-[13px] bg-[#1B2038] flex items-center justify-center"
+                }
+                debugName="sw-char-ap"
+                onPress={() => toggleCharUploadAp(m)}
+              >
+                <Text class="text-xs font-bold text-white">
+                  {m.charApActive ? "AP On" : "Upload"}
+                </Text>
+              </View>
+              <View
+                class="w-[54px] h-[26px] rounded-[13px] bg-[#222845] flex items-center justify-center"
+                debugName="sw-drawer-close"
+                onPress={() => toggleDrawer(m)}
+              >
+                <Text class="text-xs font-bold text-white">Done</Text>
+              </View>
             </View>
           </View>
+
+          <Show when={m.charApActive}>
+            <View
+              class="w-[338px] h-[44px] rounded-[12px] bg-[#16273A] border border-[#3B79A8] flex flex-col justify-center px-3"
+              debugName="sw-ap-banner"
+            >
+              <Text class="text-xs font-bold text-white">{`Wi-Fi: ${apSsidText}`}</Text>
+              <Text class="text-xs text-[#9CD3FF]">{`Open ${apUrlText} to upload .l2d.pak`}</Text>
+            </View>
+          </Show>
 
           {/* 6 Expressions (3x2 grid) */}
           <View class="w-[338px] flex flex-col gap-1.5">

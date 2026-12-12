@@ -10,8 +10,8 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-dot"></span>
-        <h1>Mika Live2D for M5Stack</h1>
-        <span class="brand-sub">Nano Banana 3 · Perceus-UI · QuickJS-Oxide</span>
+        <h1>Pocket Live2D for M5Stack</h1>
+        <span class="brand-sub">Multi-Character .l2d.pak · Perceus-UI · QuickJS-Oxide</span>
       </div>
 
       <div class="switchers">
@@ -93,14 +93,20 @@
         </div>
 
         <div class="card">
-          <h2>Nano Banana 3 Asset Pack</h2>
-          <p class="asset-desc">
-            12 pruned ArtMeshes (114 verts, 84 tris) baked to tight power-of-two PocketJS textures
-            (300 KiB @1x StopWatch · 1.2 MiB @2x Tab5).
+          <h2>Character Packs (.l2d.pak)</h2>
+          <div id="char-list" class="char-list"></div>
+          <label id="pak-dropzone" class="pak-dropzone" for="pak-file-input">
+            <input id="pak-file-input" type="file" accept=".pak,.l2d.pak" hidden />
+            <span id="pak-drop-label">Drop or choose a .l2d.pak file to hot-load</span>
+          </label>
+          <p id="asset-desc" class="asset-desc">
+            12 pruned ArtMeshes baked to tight power-of-two PocketJS textures
+            (~300 KiB @1x StopWatch · ~1.2 MiB @2x Tab5).
           </p>
           <img
+            id="layer-preview"
             src="/preview_layers_grid.png"
-            alt="Nano Banana 3 decomposed Live2D layers"
+            alt="Decomposed Live2D layers"
             class="layer-preview"
           />
         </div>
