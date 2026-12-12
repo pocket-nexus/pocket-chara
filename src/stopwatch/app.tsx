@@ -69,7 +69,7 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
     <View
       class={rootBg}
       debugName="stopwatch-live2d-root"
-      onPress={() => stageQuickTap()}
+      onPress={() => stageQuickTap(m)}
       onPanStart={(e: GestureEvent) => stageTouchStart(e.x - 19, e.y - 42)}
       onPanMove={(e: GestureEvent) => stageTouchMove(e.x - 19, e.y - 42)}
       onPanEnd={() => stageTouchEnd()}
@@ -96,21 +96,21 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
           <View
             class="w-[46px] h-[32px] rounded-[16px] bg-[#1F2642] flex items-center justify-center"
             debugName="sw-bar-prev"
-            onPress={() => switchCharacter(-1)}
+            onPress={() => switchCharacter(m, -1)}
           >
             <Text class="text-sm font-bold text-[#DCE4FF]">&lt;</Text>
           </View>
           <View
             class="w-[112px] h-[32px] flex items-center justify-center"
             debugName="sw-bar-name"
-            onPress={() => switchCharacter(1)}
+            onPress={() => switchCharacter(m, 1)}
           >
             <Text class="text-xs font-bold text-white">{charHeader}</Text>
           </View>
           <View
             class="w-[46px] h-[32px] rounded-[16px] bg-[#1F2642] flex items-center justify-center"
             debugName="sw-bar-next"
-            onPress={() => switchCharacter(1)}
+            onPress={() => switchCharacter(m, 1)}
           >
             <Text class="text-sm font-bold text-[#DCE4FF]">&gt;</Text>
           </View>
@@ -152,21 +152,21 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
             <View
               class="w-[52px] h-[32px] rounded-[12px] bg-[#212848] flex items-center justify-center"
               debugName="sw-char-prev"
-              onPress={() => switchCharacter(-1)}
+              onPress={() => switchCharacter(m, -1)}
             >
               <Text class="text-sm font-bold text-[#DCE4FF]">&lt;</Text>
             </View>
             <View
               class="w-[196px] h-[32px] flex items-center justify-center"
               debugName="sw-char-label"
-              onPress={() => switchCharacter(1)}
+              onPress={() => switchCharacter(m, 1)}
             >
               <Text class="text-sm font-bold text-white">{charHeader}</Text>
             </View>
             <View
               class="w-[52px] h-[32px] rounded-[12px] bg-[#212848] flex items-center justify-center"
               debugName="sw-char-next"
-              onPress={() => switchCharacter(1)}
+              onPress={() => switchCharacter(m, 1)}
             >
               <Text class="text-sm font-bold text-[#DCE4FF]">&gt;</Text>
             </View>
@@ -261,37 +261,25 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
           <View class="w-[318px] h-[30px] flex flex-row justify-between">
             <View
               class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
-              onPress={() => {
-                playMotion("nod");
-                toggleDrawer(m);
-              }}
+              onPress={() => playMotion(m, "nod")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Nod</Text>
             </View>
             <View
               class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
-              onPress={() => {
-                playMotion("tilt");
-                toggleDrawer(m);
-              }}
+              onPress={() => playMotion(m, "tilt")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Tilt</Text>
             </View>
             <View
               class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
-              onPress={() => {
-                playMotion("breeze");
-                toggleDrawer(m);
-              }}
+              onPress={() => playMotion(m, "breeze")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Breeze</Text>
             </View>
             <View
               class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
-              onPress={() => {
-                playMotion("bounce");
-                toggleDrawer(m);
-              }}
+              onPress={() => playMotion(m, "bounce")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Bounce</Text>
             </View>

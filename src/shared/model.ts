@@ -164,10 +164,13 @@ export const syncClockBattery = tx((m: Live2DAppModel) => {
   if (m.charApUrl !== apUrl) m.charApUrl = apUrl;
 });
 
-export function switchCharacter(dir: number): void {
-  hwCharRequest(dir >= 0 ? "char next" : "char prev");
-  hwVibrate(14, 52);
-}
+export const switchCharacter = tx((m: Live2DAppModel, dir: number) => {
+  // Keep `m` read so Perceus-UI strictly binds this `tx` to EVT_PRESS
+  if (m.charCount >= 1) {
+    hwCharRequest(dir >= 0 ? "char next" : "char prev");
+    hwVibrate(14, 52);
+  }
+});
 
 export const toggleCharUploadAp = tx((m: Live2DAppModel) => {
   const next = !m.charApActive;
@@ -218,12 +221,16 @@ export const toggleDrawer = tx((m: Live2DAppModel) => {
   setLive2DDrawerOpen(m.drawerOpen);
 });
 
-export function playMotion(motion: Live2DMotion): void {
+export const playMotion = tx((m: Live2DAppModel, motion: Live2DMotion) => {
+  if (m.device === "stopwatch" && m.drawerOpen) {
+    m.drawerOpen = false;
+    setLive2DDrawerOpen(false);
+  }
   if (motion === "nod") triggerLive2DMotion("nod");
   else if (motion === "tilt") triggerLive2DMotion("tilt");
   else if (motion === "breeze") triggerLive2DMotion("breeze");
   else if (motion === "bounce") triggerLive2DMotion("bounce");
-}
+});
 
 // Pure continuous fingertip gaze/head/body follow (no dragging the sprite!)
 export function stageTouchStart(localX: number, localY: number): void {
@@ -238,9 +245,11 @@ export function stageTouchEnd(): void {
   live2DTouchEnd();
 }
 
-export function stageQuickTap(): void {
-  live2DQuickTap();
-}
+export const stageQuickTap = tx((m: Live2DAppModel) => {
+  if (!m.drawerOpen) {
+    live2DQuickTap();
+  }
+});
 
 export function pad2(n: number): string {
   const v = Math.max(0, n | 0);

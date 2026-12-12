@@ -66,7 +66,7 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
       <View
         class={stageBg}
         debugName="tab5-stage-pane"
-        onPress={() => stageQuickTap()}
+        onPress={() => stageQuickTap(m)}
         onPanStart={(e: GestureEvent) => stageTouchStart(e.x, e.y - 8)}
         onPanMove={(e: GestureEvent) => stageTouchMove(e.x, e.y - 8)}
         onPanEnd={() => stageTouchEnd()}
@@ -89,14 +89,14 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
             <View
               class="w-[26px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-char-prev"
-              onPress={() => switchCharacter(-1)}
+              onPress={() => switchCharacter(m, -1)}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">&lt;</Text>
             </View>
             <View
               class="w-[26px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-char-next"
-              onPress={() => switchCharacter(1)}
+              onPress={() => switchCharacter(m, 1)}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">&gt;</Text>
             </View>
@@ -207,14 +207,14 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
             <View
               class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-motion-nod"
-              onPress={() => playMotion("nod")}
+              onPress={() => playMotion(m, "nod")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Nod</Text>
             </View>
             <View
               class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-motion-tilt"
-              onPress={() => playMotion("tilt")}
+              onPress={() => playMotion(m, "tilt")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Head Tilt</Text>
             </View>
@@ -223,14 +223,14 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
             <View
               class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-motion-breeze"
-              onPress={() => playMotion("breeze")}
+              onPress={() => playMotion(m, "breeze")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Breeze</Text>
             </View>
             <View
               class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-motion-bounce"
-              onPress={() => playMotion("bounce")}
+              onPress={() => playMotion(m, "bounce")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Bounce</Text>
             </View>

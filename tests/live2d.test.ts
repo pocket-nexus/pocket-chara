@@ -403,9 +403,10 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
       loadLive2DCharacterPack(parsed.pack, customHandles, { index: 0, count: 2 });
       expect(getLive2DStateSnapshot().characterId).toBe("mika");
 
-      // Character switching requests match firmware protocol
-      switchCharacter(1);
-      switchCharacter(-1);
+      // Character switching via real StopWatch UI buttons matches firmware protocol
+      app.tick(2);
+      app.press("sw-bar-next");
+      app.press("sw-bar-prev");
       expect(requests).toContain("char next");
       expect(requests).toContain("char prev");
     } finally {
