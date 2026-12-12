@@ -21,14 +21,17 @@ from PIL import Image, ImageDraw, ImageFilter
 _spec = importlib.util.spec_from_file_location("bake_character", Path(__file__).parent / "bake-character.py")
 _bc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_bc)
+build_hair_exclusion_mask = _bc.build_hair_exclusion_mask
 chromakey_despill = _bc.chromakey_despill
 chromakey_despill_adaptive = _bc.chromakey_despill_adaptive
+detect_chroma_key = _bc.detect_chroma_key
 draw_blink_eyes = _bc.draw_blink_eyes
 draw_blush = _bc.draw_blush
 draw_mouth_shy = _bc.draw_mouth_shy
 draw_mouth_surprised = _bc.draw_mouth_surprised
 draw_particle_heart = _bc.draw_particle_heart
 draw_particle_star = _bc.draw_particle_star
+estimate_skin_rgb = _bc.estimate_skin_rgb
 extract_diff_layer = _bc.extract_diff_layer
 make_sclera_iris_lash = _bc.make_sclera_iris_lash
 sample_lineart_color = _bc.sample_lineart_color
@@ -596,10 +599,11 @@ def auto_estimate_face_boxes(
     rgba_body: Image.Image,
     raw_master: Image.Image,
     raw_head: Image.Image,
+    hair_mask: Image.Image | None = None,
 ) -> dict:
     """
     Estimate anime humanoid head/neck/eye/mouth/blush normalized coordinates from
-    the head & body alpha masks + master-vs-head_base facial feature diff.
+    the head & body alpha masks + hair-masked, skin-filtered facial feature diff.
     """
     w, h = rgba_head.size
     hx0, hy0, hx1, hy1 = tight_bbox(rgba_head, alpha_thresh=16, pad=0)
@@ -611,53 +615,78 @@ def auto_estimate_face_boxes(
     head_ry = max(0.16, min(0.34, ((hy1 - hy0) * 0.46) / h))
     neck_y = max(0.55, min(0.85, (hy1 / h) * 0.65 + (by0 / h) * 0.35 + 0.04))
 
-    # Measure facial feature band by diffing master vs skin-inpainted head_base inside lower head
+    b_key_rgb, b_key_mode = detect_chroma_key(raw_head)
+    sr, sg, sb = estimate_skin_rgb(raw_head.crop((hx0, hy0, hx1, hy1)), b_key_rgb, b_key_mode)
+
+    # Measure facial feature band by diffing master vs skin-inpainted head_base inside face,
+    # masking out front bangs & side locks so hair never pulls eyeBox upward!
     fx0 = int(hx0 + (hx1 - hx0) * 0.14)
     fx1 = int(hx1 - (hx1 - hx0) * 0.14)
-    fy0 = int(hy0 + (hy1 - hy0) * 0.36)
-    fy1 = int(hy0 + (hy1 - hy0) * 0.94)
+    fy0 = int(hy0 + (hy1 - hy0) * 0.28)
+    fy1 = int(hy0 + (hy1 - hy0) * 0.84)
+    cx_px = int((hx0 + hx1) * 0.5)
+    mid_gap = int((hx1 - hx0) * 0.08)
     mp = raw_master.convert("RGB").load()
     hp = raw_head.convert("RGB").load()
+    hap = hair_mask.load() if hair_mask is not None else None
     row_energy = [0.0] * max(1, fy1 - fy0)
     for y in range(fy0, fy1):
         e = 0.0
         for x in range(fx0, fx1, 2):
+            if abs(x - cx_px) < mid_gap:
+                continue
+            if hap is not None and hap[x, y] >= 64:
+                continue
             r, g, b = mp[x, y]
             hr, hg, hb = hp[x, y]
-            d = abs(r - hr) + abs(g - hg) + abs(b - hb)
+            d_base = abs(r - hr) + abs(g - hg) + abs(b - hb)
+            d_skin = abs(r - sr) + abs(g - sg) + abs(b - sb)
+            d = min(d_base, d_skin)
             if d > 55:
-                e += d
+                lum = 0.299 * r + 0.587 * g + 0.114 * b
+                wt = 1.8 if (lum > 185 and (r - b) <= 18) else 1.0
+                e += d * wt
         row_energy[y - fy0] = e
 
-    # Find eye peak in upper 58% of face band
-    upper_end = max(2, int(len(row_energy) * 0.58))
-    best_eye_i = max(range(upper_end), key=lambda i: row_energy[i]) if upper_end > 0 else upper_end // 2
-    eye_cy = (fy0 + best_eye_i) / h
+    # Smooth row energy and locate the contiguous eyeball band
+    n = len(row_energy)
+    sm = [sum(row_energy[max(0, i - 10) : min(n, i + 11)]) for i in range(n)]
+    peak_i = max(range(n), key=lambda i: sm[i]) if n > 0 else 0
+    peak_val = sm[peak_i] if n > 0 else 0.0
+    lo_i = peak_i
+    while lo_i > 0 and sm[lo_i - 1] >= peak_val * 0.22:
+        lo_i -= 1
+    hi_i = peak_i
+    while hi_i < n - 1 and sm[hi_i + 1] >= peak_val * 0.22:
+        hi_i += 1
+    eye_cy = (fy0 + (lo_i + hi_i) * 0.5) / h
+    eye_band_h = max((hi_i - lo_i) / h, 0.06)
+
     face_w = (hx1 - hx0) / w
     face_h = (hy1 - hy0) / h
     eye_half_w = max(0.15, min(0.24, face_w * 0.47))
-    eye_half_h = max(0.055, min(0.10, face_h * 0.145))
+    eye_half_h = max(0.065, min(0.105, max(face_h * 0.15, eye_band_h * 0.90)))
 
     eye_box = [
         round(max(0.05, head_cx - eye_half_w), 4),
         round(max(0.15, eye_cy - eye_half_h), 4),
         round(min(0.95, head_cx + eye_half_w), 4),
-        round(min(0.80, eye_cy + eye_half_h), 4),
+        round(min(0.82, eye_cy + eye_half_h), 4),
     ]
 
-    # Mouth sits below eyes (~62% between eye_cy and chin hy1/h)
+    # Mouth sits below eyes (~56% between eye_cy and chin hy1/h)
     chin_y = hy1 / h
-    mouth_cy = eye_cy + (chin_y - eye_cy) * 0.58
+    mouth_cy = eye_cy + (chin_y - eye_cy) * 0.56
     mouth_half_w = max(0.065, min(0.11, face_w * 0.19))
     mouth_half_h = max(0.045, min(0.075, face_h * 0.105))
     mouth_box = [
         round(max(0.20, head_cx - mouth_half_w), 4),
-        round(max(eye_box[3] - 0.01, mouth_cy - mouth_half_h), 4),
+        round(max(eye_box[3] - 0.015, mouth_cy - mouth_half_h), 4),
         round(min(0.80, head_cx + mouth_half_w), 4),
         round(min(0.92, mouth_cy + mouth_half_h), 4),
     ]
 
-    blush_cy = eye_box[3] + (mouth_box[1] - eye_box[3]) * 0.35
+    blush_cy = eye_box[3] + (mouth_box[1] - eye_box[3]) * 0.30
     blush_half_w = max(0.14, min(0.22, face_w * 0.43))
     blush_half_h = max(0.045, min(0.08, face_h * 0.115))
     blush_box = [
@@ -775,6 +804,11 @@ def main():
         rgba_hair_left_full = None
         rgba_hair_right_full = None
 
+    # Build foreground hair/accessory exclusion mask so bangs & side locks never leak into eyes/expressions
+    hair_mask = build_hair_exclusion_mask(
+        (W, H), [rgba_front, rgba_hair_left_full, rgba_hair_right_full, rgba_acc], dilate=5
+    )
+
     # Auto-detect face boxes & rig anchors, preserving exact Mika defaults when baking Mika without overrides
     if slug == "mika" and not rig_overrides:
         STAGE_REF = 352.0
@@ -790,7 +824,7 @@ def main():
             "accStyle": "cat_ears_ahoge",
         }
     else:
-        auto_rig = auto_estimate_face_boxes(rgba_head, rgba_body, raw_master, raw_head)
+        auto_rig = auto_estimate_face_boxes(rgba_head, rgba_body, raw_master, raw_head, hair_mask=hair_mask)
         auto_rig["accStyle"] = "cat_ears_ahoge" if has_visible_pixels(rgba_acc) else "none"
 
     cfg = {**auto_rig, **rig_overrides}
@@ -805,27 +839,69 @@ def main():
     mouth_box = tuple(float(x) for x in cfg["mouthBox"])
     blush_box = tuple(float(x) for x in cfg["blushBox"])
 
-    print("3. Extracting color-agnostic eyes, mouths, blush & adaptive expressions...")
+    print("3. Extracting anatomy-aware color-agnostic eyes, mouths, blush & adaptive expressions...")
     raw_head_resized = raw_head.resize((W, H), Image.Resampling.LANCZOS) if raw_head.size != (W, H) else raw_head
-    eye_sclera, eye_iris, eye_lash = make_sclera_iris_lash(raw_master, raw_head_resized, eye_box)
+    eye_sclera, eye_iris, eye_lash, eye_metrics = make_sclera_iris_lash(
+        raw_master, raw_head_resized, eye_box, hair_mask=hair_mask, return_metrics=True
+    )
+
+    # For auto-detected eye boxes, re-center vertically onto the measured iris center if off-center!
+    if "eyeBox" not in rig_overrides and slug != "mika":
+        avg_cy_local = sum(e["cy"] for e in eye_metrics["eyes"]) / max(1, len(eye_metrics["eyes"]))
+        if abs(avg_cy_local - 0.53) > 0.05:
+            true_cy = eye_metrics["irisCenterY"]
+            half_h = (eye_box[3] - eye_box[1]) * 0.5
+            eye_box = (
+                eye_box[0],
+                round(max(0.14, true_cy - half_h * 1.06), 4),
+                eye_box[2],
+                round(min(0.84, true_cy + half_h * 0.94), 4),
+            )
+            cfg["eyeBox"] = list(eye_box)
+            eye_sclera, eye_iris, eye_lash, eye_metrics = make_sclera_iris_lash(
+                raw_master, raw_head_resized, eye_box, hair_mask=hair_mask, return_metrics=True
+            )
+
     line_rgb = sample_lineart_color(eye_lash)
 
     if raw_happy is not None:
         raw_happy_r = raw_happy.resize((W, H), Image.Resampling.LANCZOS) if raw_happy.size != (W, H) else raw_happy
-        eyes_happy = extract_diff_layer(raw_happy_r, raw_head_resized, eye_box, threshold_lo=16.0, threshold_hi=45.0)
-        mouth_happy = extract_diff_layer(raw_happy_r, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=38.0)
+        eyes_happy = extract_diff_layer(
+            raw_happy_r,
+            raw_head_resized,
+            eye_box,
+            threshold_lo=16.0,
+            threshold_hi=45.0,
+            exclude_mask=hair_mask,
+            skin_filter=True,
+        )
+        mouth_happy = extract_diff_layer(
+            raw_happy_r, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=38.0, exclude_mask=hair_mask
+        )
     else:
         # Procedural happy '^_^' eyes & smiling mouth matching sampled lineart color
-        eyes_happy = draw_blink_eyes((128, 64), line_rgb=line_rgb).transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        eyes_happy = draw_blink_eyes((128, 64), line_rgb=line_rgb, eye_metrics=eye_metrics).transpose(
+            Image.Transpose.FLIP_TOP_BOTTOM
+        )
         mouth_happy = draw_mouth_shy((64, 64), line_rgb=line_rgb)
 
     if raw_blink is not None:
         raw_blink_r = raw_blink.resize((W, H), Image.Resampling.LANCZOS) if raw_blink.size != (W, H) else raw_blink
-        eyes_blink = extract_diff_layer(raw_blink_r, raw_head_resized, eye_box, threshold_lo=16.0, threshold_hi=45.0)
+        eyes_blink = extract_diff_layer(
+            raw_blink_r,
+            raw_head_resized,
+            eye_box,
+            threshold_lo=16.0,
+            threshold_hi=45.0,
+            exclude_mask=hair_mask,
+            skin_filter=True,
+        )
     else:
-        eyes_blink = draw_blink_eyes((128, 64), line_rgb=line_rgb)
+        eyes_blink = draw_blink_eyes((128, 64), line_rgb=line_rgb, eye_metrics=eye_metrics)
 
-    mouth_calm = extract_diff_layer(raw_master, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=36.0)
+    mouth_calm = extract_diff_layer(
+        raw_master, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=36.0, exclude_mask=hair_mask
+    )
     mouth_surprised = draw_mouth_surprised((64, 64), line_rgb=line_rgb)
     mouth_shy = draw_mouth_shy((64, 64), line_rgb=line_rgb)
     blush = draw_blush((64, 32))
@@ -1092,8 +1168,8 @@ def main():
     (out_dir / "images.json").write_text(json.dumps(images_manifest, indent=2) + "\n")
 
     # Assemble 24-float rig config for `.l2d.pak` and `character.json`
-    eye_center_y = float(cfg.get("eyeCenterY", (eye_box[1] + eye_box[3]) * 0.5))
-    iris_center_y = float(cfg.get("irisCenterY", eye_center_y - 0.003))
+    eye_center_y = float(cfg.get("eyeCenterY", eye_metrics.get("eyeCenterY", (eye_box[1] + eye_box[3]) * 0.5)))
+    iris_center_y = float(cfg.get("irisCenterY", eye_metrics.get("irisCenterY", eye_center_y - 0.003)))
     mouth_center_y = float(cfg.get("mouthCenterY", (mouth_box[1] + mouth_box[3]) * 0.5))
     acc_ear_seam_y = float(cfg.get("accEarSeamY", box_acc[3] if c_acc is not None else 0.36))
     acc_ahoge_seam_y = float(cfg.get("accAhogeSeamY", (box_acc[1] + box_acc[3]) * 0.45 if c_acc is not None else 0.15))

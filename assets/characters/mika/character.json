@@ -38,14 +38,14 @@
   "metrics": {
     "vertices": 114,
     "triangles": 84,
-    "activeAreaPct": 165.7,
+    "activeAreaPct": 163.4,
     "psramBytes1x": 303104,
     "pakBytesStopwatch": 307200,
     "pakBytesTab5": 1216512,
     "lineartRgb": [
-      85,
       63,
-      82
+      42,
+      57
     ]
   },
   "paks": {

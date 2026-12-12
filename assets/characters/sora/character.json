@@ -7,9 +7,9 @@
     "headRx": 0.196,
     "headRy": 0.2215,
     "neckY": 0.6203,
-    "eyeCenterY": 0.38670000000000004,
-    "irisCenterY": 0.38370000000000004,
-    "mouthCenterY": 0.51185,
+    "eyeCenterY": 0.418,
+    "irisCenterY": 0.416,
+    "mouthCenterY": 0.51335,
     "accStyle": "hairpin",
     "accSplitL": 0.37,
     "accSplitR": 0.66,
@@ -18,34 +18,34 @@
     "bangsSway": 1.0,
     "eyeBox": [
       0.3228,
-      0.3169,
+      0.3399,
       0.6772,
-      0.4565
+      0.4843
     ],
     "mouthBox": [
       0.4284,
-      0.4613,
+      0.4628,
       0.5716,
-      0.5624
+      0.5639
     ],
     "blushBox": [
       0.3379,
-      0.4028,
+      0.4139,
       0.6621,
-      0.5135
+      0.5247
     ]
   },
   "metrics": {
     "vertices": 108,
     "triangles": 87,
-    "activeAreaPct": 133.0,
+    "activeAreaPct": 131.2,
     "psramBytes1x": 303104,
     "pakBytesStopwatch": 306944,
     "pakBytesTab5": 1216256,
     "lineartRgb": [
-      88,
-      94,
-      77
+      71,
+      44,
+      32
     ]
   },
   "paks": {
