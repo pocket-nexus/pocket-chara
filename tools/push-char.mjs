@@ -184,15 +184,19 @@ function pushOverUsbStorage(opts) {
     process.exit(1);
   }
 
-  console.log(`\nBuilding wear-levelled FATFS storage image (${(opts.size / 1024).toFixed(0)} KiB)...`);
+  console.log(`\nBuilding wear-levelled FATFS storage image (${(opts.size / 1024).toFixed(0)} KiB, LFN enabled)...`);
+  const idfPython = process.env.IDF_PYTHON_ENV_PATH
+    ? path.join(process.env.IDF_PYTHON_ENV_PATH, "bin/python")
+    : "python3";
   execFileSync(
-    "python3",
+    idfPython,
     [
       wlGen,
       "--partition_size",
       String(opts.size),
       "--sector_size",
       "4096",
+      "--long_name_support",
       "--output_file",
       imgOut,
       stageDir,
