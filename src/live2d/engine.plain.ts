@@ -1085,12 +1085,13 @@ function submitMeshes(): void {
 
         if (sIdx === 4) {
           const eo = gx < 0.5 ? leftEO : rightEO;
-          const openScale = eo < 0.06 ? 0.06 : eo > 1.14 ? 1.14 : eo;
+          // Collapse fully closed eye (e.g. wink) to zero height so zero sclera pixels peek out!
+          const openScale = eo < 0.14 ? 0.0 : eo > 1.14 ? 1.14 : eo;
           ry = eyeCenterY + (ry - eyeCenterY) * openScale;
         } else if (sIdx === 5) {
           const isLeft = gx < 0.5;
           const eo = isLeft ? leftEO : rightEO;
-          const openScale = eo < 0.06 ? 0.06 : eo > 1.12 ? 1.12 : eo;
+          const openScale = eo < 0.14 ? 0.0 : eo > 1.12 ? 1.12 : eo;
           const eyeXShift =
             eyeBX * eyeSpanX * (eyeBX < 0 ? (isLeft ? 0.015 : 0.011) : isLeft ? 0.011 : 0.015);
           const eyeYShift = eyeBY * eyeSpanY * (eyeBY < 0 ? 0.005 : 0.012);
@@ -1099,11 +1100,13 @@ function submitMeshes(): void {
         } else if (sIdx === 6) {
           if (!isHappy && !bothClosed) {
             const eo = gx < 0.5 ? leftEO : rightEO;
-            ry += (1.0 - eo) * 0.056 * (1.0 - gy);
-            if (eo < 0.35) {
-              ry -= (0.35 - eo) * 0.024 * gy;
-            }
-            if (eyeSm > 0.01) {
+            // Compress the entire eyeLash quad (upper + lower rim) symmetrically toward eyeCenterY
+            // as eo -> 0 so single-eye wink merges cleanly into a single closed eyelash arc with
+            // zero hanging lower-rim ring!
+            const lashScale = 0.13 + 0.87 * eo;
+            const closeDrop = (1.0 - eo) * 0.006;
+            ry = eyeCenterY + closeDrop + (ry - eyeCenterY) * lashScale;
+            if (eyeSm > 0.01 && eo > 0.3) {
               const dL = gx < 0.25 ? 0.25 - gx : gx - 0.25;
               const dR = gx < 0.75 ? 0.75 - gx : gx - 0.75;
               ry -= (0.14 - (dL < dR ? dL : dR)) * 0.095 * eyeSm;
@@ -1227,10 +1230,12 @@ export function stepLive2DEngine(dtMs: number): void {
       const px = hwPointerX();
       const py = hwPointerY();
       if (!prevHwPointerDown) {
-        // Ignore touches starting inside the top status pill, drawer, or Tab5 right Studio panel
+        // Ignore touches starting inside the top status pill, bottom char switcher, drawer, or Tab5 right Studio panel
         const outsideStage =
           rig.drawerOpen ||
-          (rig.stagePx === 428 && py < 56 && px > 130 && px < 336) ||
+          (rig.stagePx === 428 &&
+            ((py < 68 && px > 125 && px < 341) ||
+              (activeCharCount > 1 && py > 388 && px > 115 && px < 351))) ||
           (rig.stagePx === 360 && px > 360);
         hwPointerBlocked = outsideStage;
       }
