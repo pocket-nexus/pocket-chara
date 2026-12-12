@@ -38,6 +38,7 @@ export function Live2DStage(props: {
       <View class={layerClass} style={{ hitPass: 1 }} debugName="mika-eyeSclera" />
       <View class={layerClass} style={{ hitPass: 1 }} debugName="mika-eyeIris" />
       <View class={layerClass} style={{ hitPass: 1 }} debugName="mika-eyeLash" />
+      <View class={layerClass} style={{ hitPass: 1 }} debugName="mika-eyeBlink" />
       <View class={layerClass} style={{ hitPass: 1 }} debugName="mika-mouth" />
       <View class={layerClass} style={{ hitPass: 1 }} debugName="mika-hairLeft" />
       <View class={layerClass} style={{ hitPass: 1 }} debugName="mika-hairRight" />

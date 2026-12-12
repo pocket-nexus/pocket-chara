@@ -56,7 +56,7 @@ GEMINI_API_KEY="$GEMINI_API_KEY" node tools/nano-banana-decompose.mjs \
 
 ## Step 2 — Parallel Layer Decomposition + Auto-Rig Detection
 
-Run parallel decomposition (4 concurrent requests, ~15–25s total) with `--detect-rig` to estimate normalized head/eye/mouth/accessory anchors into `assets/raw/<slug>/<slug>_rig.json`:
+Run parallel decomposition (4 concurrent requests, ~20–30s total) with `--detect-rig` to generate structural layers (`hair_back`, `body`, `head_base`, `hair_front`, `hair_sides`, `accessory`), semantic eye layers (`eyes_no_iris`, `eyes_closed`), `expr_happy`, and normalized anchors into `assets/raw/<slug>/<slug>_rig.json`:
 
 ```sh
 GEMINI_API_KEY="$GEMINI_API_KEY" node tools/nano-banana-decompose.mjs \

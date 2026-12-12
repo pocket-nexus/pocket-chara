@@ -11,8 +11,11 @@
     "irisCenterY": 0.495,
     "mouthCenterY": 0.625,
     "accStyle": "cat_ears_ahoge",
+    "accDz": -0.04,
     "accSplitL": 0.37,
     "accSplitR": 0.66,
+    "eyeSpanX": 1.2829,
+    "eyeSpanY": 0.5264,
     "hairBackSway": 1.0,
     "hairSideSway": 1.0,
     "bangsSway": 1.0,
@@ -36,16 +39,16 @@
     ]
   },
   "metrics": {
-    "vertices": 114,
-    "triangles": 84,
-    "activeAreaPct": 163.4,
+    "vertices": 118,
+    "triangles": 88,
+    "activeAreaPct": 160.9,
     "psramBytes1x": 303104,
-    "pakBytesStopwatch": 307200,
-    "pakBytesTab5": 1216512,
+    "pakBytesStopwatch": 307320,
+    "pakBytesTab5": 1216632,
     "lineartRgb": [
-      63,
-      42,
-      57
+      68,
+      41,
+      53
     ]
   },
   "paks": {

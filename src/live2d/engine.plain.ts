@@ -183,10 +183,14 @@ interface MeshBufferSlot {
 let eyeBlinkNodeId = 0;
 let eyeBlinkCleared = true;
 let eyeBlinkBytes: Uint8Array = EMPTY_BYTES;
+let eyeBlinkLeftBytes: Uint8Array = EMPTY_BYTES;
+let eyeBlinkRightBytes: Uint8Array = EMPTY_BYTES;
 let eyeBlinkDv: DataView = new DataView(new ArrayBuffer(0));
 let eyeBlinkF32: Float32Array = new Float32Array(0);
 let eyeLashLeftIdx: Uint16Array = new Uint16Array(0);
 let eyeLashRightIdx: Uint16Array = new Uint16Array(0);
+let eyeLashLeftBytes: Uint8Array = EMPTY_BYTES;
+let eyeLashRightBytes: Uint8Array = EMPTY_BYTES;
 let eyeLashArchW: Float32Array = new Float32Array(0);
 let eyeLashIsTop: Uint8Array = new Uint8Array(0);
 let eyeLashActiveMode = 0; // 0 = both eyes, 1 = left only, 2 = right only
@@ -294,10 +298,16 @@ function buildEyeLashAux(spec: CharacterMeshLayer): void {
       f32[base + 3] = rv[i6 + 3]!;
     }
     eyeBlinkBytes = new Uint8Array(buf, 0, byteLen);
+    eyeBlinkLeftBytes =
+      lTri.length === sideIc ? eyeBlinkBytes : eyeBlinkBytes.subarray(0, 8 + vc * 16 + lTri.length * 2);
+    eyeBlinkRightBytes =
+      rTri.length === sideIc ? eyeBlinkBytes : eyeBlinkBytes.subarray(0, 8 + vc * 16 + rTri.length * 2);
     eyeBlinkDv = dv;
     eyeBlinkF32 = f32;
   } else {
     eyeBlinkBytes = EMPTY_BYTES;
+    eyeBlinkLeftBytes = EMPTY_BYTES;
+    eyeBlinkRightBytes = EMPTY_BYTES;
     eyeBlinkDv = new DataView(new ArrayBuffer(0));
     eyeBlinkF32 = new Float32Array(0);
   }
@@ -405,6 +415,12 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
   slot.bytes = bytes;
   slot.fullBytes = spec.fullIndices ? fullView : null;
   slot.f32 = f32;
+  if (slot.key === "eyeLash") {
+    const lLen = 8 + vc * 16 + eyeLashLeftIdx.length * 2;
+    const rLen = 8 + vc * 16 + eyeLashRightIdx.length * 2;
+    eyeLashLeftBytes = lLen <= bytes.byteLength ? bytes.subarray(0, lLen) : bytes;
+    eyeLashRightBytes = rLen <= bytes.byteLength ? bytes.subarray(0, rLen) : bytes;
+  }
 }
 
 function createMeshSlot(layerIdx: number): MeshBufferSlot {
@@ -1498,25 +1514,20 @@ function submitMeshes(): void {
             warpGridY[c11]! * w11 +
             layerOffY;
         }
-        const subByteLen = 8 + vc * 16 + sideIc * 2;
         ui.setMesh(
           eyeBlinkNodeId,
           texEyesBlink,
-          subByteLen === eyeBlinkBytes.byteLength
-            ? eyeBlinkBytes
-            : eyeBlinkBytes.subarray(0, subByteLen),
+          wantSide === 1 ? eyeBlinkLeftBytes : eyeBlinkRightBytes,
         );
         eyeBlinkCleared = false;
       }
     }
 
     if (sIdx === 6 && singleEyeWink) {
-      const openIc = leftClosedWink ? eyeLashRightIdx.length : eyeLashLeftIdx.length;
-      const openByteLen = 8 + vc * 16 + openIc * 2;
       ui.setMesh(
         slot.nodeId,
         tex,
-        openByteLen === slot.bytes.byteLength ? slot.bytes : slot.bytes.subarray(0, openByteLen),
+        leftClosedWink ? eyeLashRightBytes : eyeLashLeftBytes,
       );
       slot.cleared = false;
     } else {

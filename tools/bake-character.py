@@ -333,22 +333,417 @@ def extract_diff_layer(
     return out
 
 
-def make_sclera_iris_lash(
+def _compute_eye_metrics_summary(
+    measured_eyes: list[dict[str, float]],
+    eye_box: tuple[float, float, float, float],
+) -> dict:
+    """Compute stage-normalized eye/iris centers and safe sclera-bounded gaze spans."""
+    sw = max(1e-4, eye_box[2] - eye_box[0])
+    sh = max(1e-4, eye_box[3] - eye_box[1])
+    n = max(1, len(measured_eyes))
+    avg_cy = sum(e["cy"] for e in measured_eyes) / n
+    avg_ball_cy = sum(e["ballCy"] for e in measured_eyes) / n
+    stage_eye_y = eye_box[1] + avg_ball_cy * sh
+    stage_iris_y = eye_box[1] + avg_cy * sh
+
+    # Safe gaze room inside the white sclera so the iris never escapes onto cheek skin.
+    # Engine base gaze shift is 0.015 * eyeSpanX horizontally and 0.012 * eyeSpanY vertically.
+    dx_rooms: list[float] = []
+    dy_rooms: list[float] = []
+    for e in measured_eyes:
+        sclera_rx = e.get("ballRx", e["rx"] * 1.35) * sw
+        sclera_ry = e.get("ballRy", e["ry"] * 1.15) * sh
+        iris_rx = e["rx"] * sw
+        iris_ry = e["ry"] * sh
+        # Allow iris edge to reach sclera corner + subtle 14% tuck behind lash rim
+        safe_dx = max(0.0045, (sclera_rx - iris_rx) * 0.90 + iris_rx * 0.14)
+        safe_dy = max(0.0035, (sclera_ry - iris_ry) * 0.85 + iris_ry * 0.14)
+        dx_rooms.append(safe_dx)
+        dy_rooms.append(safe_dy)
+
+    span_x = max(0.35, min(1.55, (min(dx_rooms) if dx_rooms else 0.015) / 0.015))
+    span_y = max(0.35, min(1.55, (min(dy_rooms) if dy_rooms else 0.012) / 0.012))
+    return {
+        "eyes": measured_eyes,
+        "eyeCenterY": round(stage_eye_y, 4),
+        "irisCenterY": round(stage_iris_y, 4),
+        "eyeSpanX": round(span_x, 4),
+        "eyeSpanY": round(span_y, 4),
+    }
+
+
+def _make_sclera_iris_lash_semantic(
     master_img: Image.Image,
+    no_iris_img: Image.Image,
     base_img: Image.Image,
     eye_box: tuple[float, float, float, float],
     hair_mask: Image.Image | None = None,
     return_metrics: bool = False,
 ):
     """
-    Anatomy-aware, color-agnostic Live2D eye decomposition (works for ANY anime eye color:
-    blue, gold, amber, emerald, red, violet, brown, black, or heterochromia!).
-
-    Splits open eyes into three clean Live2D layers:
-      1. sclera (smooth solid white eyeball backdrop tucked cleanly behind iris & upper lash)
-      2. iris (colored iris + dark pupil + white catchlights -> tracks finger with zero lash drag!)
-      3. lash (crisp upper/lower eyelashes & outer wings -> stays fixed with zero iris ghosts!)
+    Semantic Nano Banana eye decomposition using `eyes_no_iris` (in-place edit of
+    `master` with irises erased to pure white sclera):
+      1. `eyes_no_iris - head_base` -> clean white sclera oval + crisp dark eyelashes
+         (zero colored iris confusion!).
+      2. `master - eyes_no_iris` inside each sclera oval (plus interior hole-fill so
+         pure-white catchlights stay solid!) -> 100% lash-free, hue-agnostic `eyeIris`.
     """
+    w, h = master_img.size
+    if no_iris_img.size != (w, h):
+        no_iris_img = no_iris_img.resize((w, h), Image.Resampling.LANCZOS)
+    if base_img.size != (w, h):
+        base_img = base_img.resize((w, h), Image.Resampling.LANCZOS)
+
+    x0 = int(round(eye_box[0] * w))
+    y0 = int(round(eye_box[1] * h))
+    x1 = int(round(eye_box[2] * w))
+    y1 = int(round(eye_box[3] * h))
+    cw, ch = max(2, x1 - x0), max(2, y1 - y0)
+
+    m_crop = master_img.crop((x0, y0, x1, y1)).convert("RGB")
+    n_crop = no_iris_img.crop((x0, y0, x1, y1)).convert("RGB")
+    b_crop = base_img.crop((x0, y0, x1, y1)).convert("RGB")
+    hm_crop = hair_mask.crop((x0, y0, x1, y1)) if hair_mask is not None else Image.new("L", (cw, ch), 0)
+    mp = m_crop.load()
+    np_ = n_crop.load()
+    bp = b_crop.load()
+    hmp = hm_crop.load()
+
+    m_key_rgb, m_key_mode = detect_chroma_key(master_img)
+    b_key_rgb, b_key_mode = detect_chroma_key(base_img)
+    sr, sg, sb = estimate_skin_rgb(b_crop, b_key_rgb, b_key_mode)
+
+    sclera = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    iris = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    lash = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    sp = sclera.load()
+    ip = iris.load()
+    lp = lash.load()
+
+    diff_nb = [[0.0] * cw for _ in range(ch)]
+    diff_mn = [[0.0] * cw for _ in range(ch)]
+    lum_n = [[0.0] * cw for _ in range(ch)]
+    sat_n = [[0.0] * cw for _ in range(ch)]
+    alpha_nb = [[0] * cw for _ in range(ch)]
+
+    for y in range(ch):
+        ny = (y / max(1, ch - 1)) * 2.0 - 1.0
+        edge_y = max(0.0, min(1.0, 1.0 - max(0.0, (abs(ny) - 0.90) / 0.10)))
+        for x in range(cw):
+            nx = (x / max(1, cw - 1)) * 2.0 - 1.0
+            if abs(nx) < 0.08:
+                continue
+            ha = hmp[x, y]
+            if ha >= 115:
+                continue
+            mr, mg, mb = mp[x, y]
+            nr, ng, nb = np_[x, y]
+            br, bg_c, bb = bp[x, y]
+            if m_key_mode != "custom" and _chroma_excess(nr, ng, nb, m_key_rgb, m_key_mode) > 40:
+                continue
+            if b_key_mode != "custom" and _chroma_excess(br, bg_c, bb, b_key_rgb, b_key_mode) > 40:
+                continue
+
+            d_base = math.sqrt((nr - br) ** 2 + (ng - bg_c) ** 2 + (nb - bb) ** 2)
+            d_skin = math.sqrt((nr - sr) ** 2 + (ng - sg) ** 2 + (nb - sb) ** 2)
+            d_nb = min(d_base, d_skin)
+            d_mn = math.sqrt((mr - nr) ** 2 + (mg - ng) ** 2 + (mb - nb) ** 2)
+
+            ln = 0.299 * nr + 0.587 * ng + 0.114 * nb
+            mx = max(nr, ng, nb)
+            mn = min(nr, ng, nb)
+            sn = (mx - mn) / max(1.0, float(mx))
+
+            diff_nb[y][x] = d_nb
+            diff_mn[y][x] = d_mn
+            lum_n[y][x] = ln
+            sat_n[y][x] = sn
+
+            if d_nb > 13.0:
+                edge_x = max(0.0, min(1.0, 1.0 - max(0.0, (abs(nx) - 0.92) / 0.08)))
+                hair_fade = 1.0 if ha <= 20 else max(0.0, (115.0 - ha) / 95.0)
+                a = min(1.0, (d_nb - 13.0) / 22.0) * edge_x * edge_y * hair_fade
+                alpha_nb[y][x] = int(a * 255.0)
+
+    measured_eyes: list[dict[str, float]] = []
+
+    for side in (0, 1):
+        sx0 = 0 if side == 0 else int(cw * 0.51)
+        sx1 = int(cw * 0.49) if side == 0 else cw
+
+        # 1. Largest solid white sclera blob on `eyes_no_iris` (pure white oval, zero iris!)
+        sc_vis = [[False] * cw for _ in range(ch)]
+        sc_comps: list[tuple[int, int, int, int, int, list[tuple[int, int]]]] = []
+        for y in range(ch):
+            for x in range(sx0, sx1):
+                if sc_vis[y][x] or alpha_nb[y][x] <= 18:
+                    continue
+                nr, ng, nb = np_[x, y]
+                if not (lum_n[y][x] >= 166.0 and sat_n[y][x] <= 0.24 and (nr - nb) <= 22 and nb >= sb + 2):
+                    continue
+                q: deque[tuple[int, int]] = deque([(x, y)])
+                sc_vis[y][x] = True
+                pts: list[tuple[int, int]] = []
+                minx = maxx = x
+                miny = maxy = y
+                while q:
+                    cx, cy = q.popleft()
+                    pts.append((cx, cy))
+                    if cx < minx:
+                        minx = cx
+                    if cx > maxx:
+                        maxx = cx
+                    if cy < miny:
+                        miny = cy
+                    if cy > maxy:
+                        maxy = cy
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nx2, ny2 = cx + dx, cy + dy
+                        if sx0 <= nx2 < sx1 and 0 <= ny2 < ch and not sc_vis[ny2][nx2] and alpha_nb[ny2][nx2] > 10:
+                            r2, g2, b2 = np_[nx2, ny2]
+                            # Include subtle soft lavender/grey shadow directly under upper lash
+                            if lum_n[ny2][nx2] >= 150.0 and sat_n[ny2][nx2] <= 0.26 and (r2 - b2) <= 22:
+                                sc_vis[ny2][nx2] = True
+                                q.append((nx2, ny2))
+                if len(pts) >= 24:
+                    sc_comps.append((len(pts), minx, miny, maxx, maxy, pts))
+
+        if not sc_comps:
+            measured_eyes.append(
+                {
+                    "cx": 0.24 if side == 0 else 0.76,
+                    "cy": 0.54,
+                    "rx": 0.11,
+                    "ry": 0.26,
+                    "ballRx": 0.15,
+                    "ballRy": 0.28,
+                    "ballCy": 0.54,
+                }
+            )
+            continue
+
+        sc_comps.sort(key=lambda c: c[0], reverse=True)
+        _, ball_x0, ball_y0, ball_x1, ball_y1, sclera_pts = sc_comps[0]
+        ball_cx = (ball_x0 + ball_x1) * 0.5
+        ball_cy = (ball_y0 + ball_y1) * 0.5
+        ball_w = max(8.0, float(ball_x1 - ball_x0))
+        ball_h = max(8.0, float(ball_y1 - ball_y0))
+
+        sclera_mask = [[False] * cw for _ in range(ch)]
+        for px, py in sclera_pts:
+            sclera_mask[py][px] = True
+
+        # Socket bounds tightly around the true sclera oval (drops eyebrows automatically!)
+        sock_x0 = max(sx0, int(ball_x0 - ball_w * 0.36))
+        sock_x1 = min(sx1 - 1, int(ball_x1 + ball_w * 0.36))
+        sock_y0 = max(0, int(ball_y0 - ball_h * 0.58))
+        sock_y1 = min(ch - 1, int(ball_y1 + ball_h * 0.28))
+
+        # 2. Emit solid white sclera (plus 1px under-lash bleed so upper lash never shows a skin seam)
+        sclera_dil = [[False] * cw for _ in range(ch)]
+        for y in range(sock_y0, sock_y1 + 1):
+            for x in range(sock_x0, sock_x1 + 1):
+                if sclera_mask[y][x]:
+                    sclera_dil[y][x] = True
+                    nr, ng, nb = np_[x, y]
+                    # Keep clean bright white eyeball fill (very soft top shadow preserved)
+                    sp[x, y] = (nr, ng, nb, 255)
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nx2, ny2 = x + dx, y + dy
+                        if sock_x0 <= nx2 <= sock_x1 and sock_y0 <= ny2 <= sock_y1:
+                            sclera_dil[ny2][nx2] = True
+
+        for y in range(sock_y0, sock_y1 + 1):
+            for x in range(sock_x0, sock_x1 + 1):
+                if sclera_dil[y][x] and not sclera_mask[y][x] and alpha_nb[y][x] > 24:
+                    # 1px feather under eyelash edge (clean anti-aliased white)
+                    sp[x, y] = (248, 248, 253, min(220, alpha_nb[y][x]))
+
+        # 3. Extract `eyeIris` purely from `master - eyes_no_iris` inside the sclera!
+        iris_seed = [[False] * cw for _ in range(ch)]
+        for y in range(sock_y0, sock_y1 + 1):
+            for x in range(sock_x0, sock_x1 + 1):
+                if not sclera_dil[y][x]:
+                    continue
+                # Must differ from `eyes_no_iris` AND sit on white sclera (not dark upper eyelash!)
+                if diff_mn[y][x] >= 18.0 and lum_n[y][x] >= 128.0:
+                    iris_seed[y][x] = True
+
+        # Pick largest connected iris component (removes any JPEG compression speck outside iris)
+        ir_vis = [[False] * cw for _ in range(ch)]
+        ir_comps: list[tuple[int, list[tuple[int, int]]]] = []
+        for y in range(sock_y0, sock_y1 + 1):
+            for x in range(sock_x0, sock_x1 + 1):
+                if not iris_seed[y][x] or ir_vis[y][x]:
+                    continue
+                q = deque([(x, y)])
+                ir_vis[y][x] = True
+                pts = []
+                while q:
+                    cx, cy = q.popleft()
+                    pts.append((cx, cy))
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
+                        nx2, ny2 = cx + dx, cy + dy
+                        if sock_x0 <= nx2 <= sock_x1 and sock_y0 <= ny2 <= sock_y1:
+                            if iris_seed[ny2][nx2] and not ir_vis[ny2][nx2]:
+                                ir_vis[ny2][nx2] = True
+                                q.append((nx2, ny2))
+                if len(pts) >= 16:
+                    ir_comps.append((len(pts), pts))
+
+        iris_mask = [[False] * cw for _ in range(ch)]
+        if ir_comps:
+            ir_comps.sort(key=lambda c: c[0], reverse=True)
+            for px, py in ir_comps[0][1]:
+                iris_mask[py][px] = True
+
+            # Morphological hole-fill inside iris_mask so bright white star catchlights
+            # (where master and eyes_no_iris are both white!) remain 100% opaque inside eyeIris!
+            ext = [[False] * cw for _ in range(ch)]
+            eq: deque[tuple[int, int]] = deque()
+            for x in range(sock_x0, sock_x1 + 1):
+                for y in (sock_y0, sock_y1):
+                    if not iris_mask[y][x] and not ext[y][x]:
+                        ext[y][x] = True
+                        eq.append((x, y))
+            for y in range(sock_y0, sock_y1 + 1):
+                for x in (sock_x0, sock_x1):
+                    if not iris_mask[y][x] and not ext[y][x]:
+                        ext[y][x] = True
+                        eq.append((x, y))
+            while eq:
+                cx, cy = eq.popleft()
+                for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nx2, ny2 = cx + dx, cy + dy
+                    if sock_x0 <= nx2 <= sock_x1 and sock_y0 <= ny2 <= sock_y1:
+                        if not ext[ny2][nx2] and not iris_mask[ny2][nx2]:
+                            ext[ny2][nx2] = True
+                            eq.append((nx2, ny2))
+            for y in range(sock_y0, sock_y1 + 1):
+                for x in range(sock_x0, sock_x1 + 1):
+                    if not ext[y][x]:
+                        iris_mask[y][x] = True
+
+        iris_xs: list[int] = []
+        iris_ys: list[int] = []
+        for y in range(sock_y0, sock_y1 + 1):
+            for x in range(sock_x0, sock_x1 + 1):
+                if iris_mask[y][x]:
+                    mr, mg, mb = mp[x, y]
+                    # Solid interior + smooth anti-aliased rim
+                    has_outer_nb = False
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nx2, ny2 = x + dx, y + dy
+                        if not (sock_x0 <= nx2 <= sock_x1 and sock_y0 <= ny2 <= sock_y1) or not iris_mask[ny2][nx2]:
+                            has_outer_nb = True
+                            break
+                    ia = 255 if not has_outer_nb else int(min(255.0, max(120.0, (diff_mn[y][x] - 10.0) / 26.0 * 255.0)))
+                    ip[x, y] = (mr, mg, mb, ia)
+                    iris_xs.append(x)
+                    iris_ys.append(y)
+
+        if len(iris_xs) >= 16:
+            iris_xs.sort()
+            iris_ys.sort()
+            ix_lo, ix_hi = iris_xs[int(len(iris_xs) * 0.02)], iris_xs[int(len(iris_xs) * 0.98)]
+            iy_lo, iy_hi = iris_ys[int(len(iris_ys) * 0.02)], iris_ys[int(len(iris_ys) * 0.98)]
+            icx = (ix_lo + ix_hi) * 0.5
+            icy = (iy_lo + iy_hi) * 0.5
+            irx = max(5.0, (ix_hi - ix_lo) * 0.5)
+            iry = max(6.0, (iy_hi - iy_lo) * 0.5)
+        else:
+            icx, icy = ball_cx, ball_cy
+            irx, iry = ball_w * 0.30, ball_h * 0.44
+
+        measured_eyes.append(
+            {
+                "cx": icx / cw,
+                "cy": icy / ch,
+                "rx": irx / cw,
+                "ry": iry / ch,
+                "ballRx": (ball_w * 0.5) / cw,
+                "ballRy": (ball_h * 0.5) / ch,
+                "ballCy": ball_cy / ch,
+            }
+        )
+
+        # 4. Extract `eyeLash` purely from `eyes_no_iris - head_base` outside sclera!
+        # Connect to the socket (touching dilated sclera) so detached eyebrows are excluded cleanly.
+        lash_cand = [[False] * cw for _ in range(ch)]
+        for y in range(sock_y0, sock_y1 + 1):
+            for x in range(sock_x0, sock_x1 + 1):
+                if sclera_mask[y][x] or alpha_nb[y][x] <= 10:
+                    continue
+                if lum_n[y][x] < 175.0:
+                    lash_cand[y][x] = True
+
+        # Keep lash components connected within 3px of sclera (keeps upper/outer lash & lid crease,
+        # cleanly drops eyebrows or stray skin shading).
+        lash_keep = [[False] * cw for _ in range(ch)]
+        lq: deque[tuple[int, int]] = deque()
+        for y in range(sock_y0, sock_y1 + 1):
+            for x in range(sock_x0, sock_x1 + 1):
+                if not lash_cand[y][x] or lash_keep[y][x]:
+                    continue
+                near_sc = False
+                for dy in range(-3, 4):
+                    ny2 = y + dy
+                    if not (sock_y0 <= ny2 <= sock_y1):
+                        continue
+                    for dx in range(-3, 4):
+                        nx2 = x + dx
+                        if sock_x0 <= nx2 <= sock_x1 and sclera_mask[ny2][nx2]:
+                            near_sc = True
+                            break
+                    if near_sc:
+                        break
+                if near_sc:
+                    lash_keep[y][x] = True
+                    lq.append((x, y))
+        while lq:
+            cx, cy = lq.popleft()
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
+                nx2, ny2 = cx + dx, cy + dy
+                if sock_x0 <= nx2 <= sock_x1 and sock_y0 <= ny2 <= sock_y1:
+                    if lash_cand[ny2][nx2] and not lash_keep[ny2][nx2]:
+                        lash_keep[ny2][nx2] = True
+                        lq.append((nx2, ny2))
+
+        for y in range(sock_y0, sock_y1 + 1):
+            for x in range(sock_x0, sock_x1 + 1):
+                if lash_keep[y][x]:
+                    nr, ng, nb = np_[x, y]
+                    lp[x, y] = (nr, ng, nb, alpha_nb[y][x])
+
+    if return_metrics:
+        return sclera, iris, lash, _compute_eye_metrics_summary(measured_eyes, eye_box)
+    return sclera, iris, lash
+
+
+def make_sclera_iris_lash(
+    master_img: Image.Image,
+    base_img: Image.Image,
+    eye_box: tuple[float, float, float, float],
+    hair_mask: Image.Image | None = None,
+    return_metrics: bool = False,
+    no_iris_img: Image.Image | None = None,
+):
+    """
+    Live2D eye decomposition into (sclera, iris, lash).
+    - Primary path (when `no_iris_img` from Nano Banana is provided): pure semantic
+      diff (`master - eyes_no_iris` for iris, `eyes_no_iris - head_base` for sclera/lash).
+    - Fallback path: anatomy-aware color-agnostic split for legacy raw packs without
+      `eyes_no_iris`.
+    """
+    if no_iris_img is not None:
+        return _make_sclera_iris_lash_semantic(
+            master_img,
+            no_iris_img,
+            base_img,
+            eye_box,
+            hair_mask=hair_mask,
+            return_metrics=return_metrics,
+        )
     w, h = master_img.size
     x0 = int(round(eye_box[0] * w))
     y0 = int(round(eye_box[1] * h))
@@ -657,6 +1052,7 @@ def make_sclera_iris_lash(
                 "rx": irx / cw,
                 "ry": iry / ch,
                 "ballRx": (ball_w * 0.5) / cw,
+                "ballRy": (ball_h * 0.5) / ch,
                 "ballCy": ball_cy / ch,
             }
         )
@@ -714,17 +1110,136 @@ def make_sclera_iris_lash(
                         sp[x, y] = (248, 248, 253, 255)
 
     if return_metrics:
-        avg_cy = sum(e["cy"] for e in measured_eyes) / max(1, len(measured_eyes))
-        avg_ball_cy = sum(e["ballCy"] for e in measured_eyes) / max(1, len(measured_eyes))
-        stage_eye_y = eye_box[1] + avg_ball_cy * (eye_box[3] - eye_box[1])
-        stage_iris_y = eye_box[1] + avg_cy * (eye_box[3] - eye_box[1])
-        metrics = {
-            "eyes": measured_eyes,
-            "eyeCenterY": round(stage_eye_y, 4),
-            "irisCenterY": round(stage_iris_y, 4),
-        }
-        return sclera, iris, lash, metrics
+        return sclera, iris, lash, _compute_eye_metrics_summary(measured_eyes, eye_box)
     return sclera, iris, lash
+
+
+def clean_eye_expression_layer(
+    expr_img: Image.Image,
+    eye_metrics: dict | None = None,
+) -> Image.Image:
+    """
+    Strip stray bang-edge halos, outer-cheek fringes, and eyebrow bars from
+    `eyes_blink` / `eyes_happy` diff layers by keeping only pixels inside each
+    measured eye's anatomical socket window and dropping warm skin-fringe streaks.
+    """
+    rgba = expr_img.convert("RGBA")
+    w, h = rgba.size
+    px = rgba.load()
+    eyes = (eye_metrics or {}).get("eyes") or []
+
+    # Build left/right socket boxes from measured open eyes
+    boxes: list[tuple[int, int, int, int]] = []
+    for side in (0, 1):
+        if side < len(eyes):
+            e = eyes[side]
+            cx = e["cx"] * w
+            cy = e.get("ballCy", e["cy"]) * h
+            rx = max(w * 0.11, e.get("ballRx", e["rx"] * 1.35) * w)
+            ry = max(h * 0.22, e.get("ballRy", e["ry"] * 1.15) * h)
+            x0 = max(0 if side == 0 else int(w * 0.52), int(cx - rx * 1.55))
+            x1 = min(int(w * 0.48) if side == 0 else w - 1, int(cx + rx * 1.55))
+            y0 = max(0, int(cy - ry * 1.15))
+            y1 = min(h - 1, int(cy + ry * 1.20))
+        else:
+            x0 = int(w * (0.06 if side == 0 else 0.56))
+            x1 = int(w * (0.44 if side == 0 else 0.94))
+            y0 = int(h * 0.22)
+            y1 = int(h * 0.88)
+        boxes.append((x0, y0, x1, y1))
+
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    op = out.load()
+
+    for x0, y0, x1, y1 in boxes:
+        # Step A: find true dark closed/happy eyelash core pixels (lum < 145)
+        # Step B: keep only pixels within 3px of that dark lash core (plus eyelid crease
+        # directly above the lash arch) — completely eliminates vertical side-hair shadows
+        # and stray bang tips!
+        cx_box = (x0 + x1) * 0.5
+        rx_box = max(1.0, (x1 - x0) * 0.5)
+        dark_core = [[False] * w for _ in range(h)]
+        for y in range(y0, y1 + 1):
+            for x in range(x0, x1 + 1):
+                r, g, b, a = px[x, y]
+                if a <= 35:
+                    continue
+                lum = 0.299 * r + 0.587 * g + 0.114 * b
+                # Ignore hair-edge slivers at the extreme top-inner or outer borders
+                if y < y0 + int((y1 - y0) * 0.16) and abs(x - cx_box) > rx_box * 0.65:
+                    continue
+                if lum < 142.0:
+                    dark_core[y][x] = True
+
+        # Keep largest horizontal lash component (+ immediate eyelid crease above it)
+        vis = [[False] * w for _ in range(h)]
+        comps: list[tuple[int, int, int, int, int, list[tuple[int, int]]]] = []
+        for y in range(y0, y1 + 1):
+            for x in range(x0, x1 + 1):
+                if vis[y][x] or not dark_core[y][x]:
+                    continue
+                q: deque[tuple[int, int]] = deque([(x, y)])
+                vis[y][x] = True
+                pts: list[tuple[int, int]] = []
+                mnx = mxx = x
+                mny = mxy = y
+                while q:
+                    cx, cy = q.popleft()
+                    pts.append((cx, cy))
+                    if cx < mnx:
+                        mnx = cx
+                    if cx > mxx:
+                        mxx = cx
+                    if cy < mny:
+                        mny = cy
+                    if cy > mxy:
+                        mxy = cy
+                    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
+                        nx2, ny2 = cx + dx, cy + dy
+                        if x0 <= nx2 <= x1 and y0 <= ny2 <= y1 and not vis[ny2][nx2] and dark_core[ny2][nx2]:
+                            vis[ny2][nx2] = True
+                            q.append((nx2, ny2))
+                if len(pts) >= 12:
+                    comps.append((len(pts), mnx, mny, mxx, mxy, pts))
+        if not comps:
+            continue
+        # Score by area * horizontal width (always selects the main closed/happy eyelash arc!)
+        comps.sort(key=lambda c: c[0] * (c[3] - c[1] + 1), reverse=True)
+        _, lx0, ly0, lx1, ly1, main_pts = comps[0]
+        keep = [[False] * w for _ in range(h)]
+        for px2, py2 in main_pts:
+            keep[py2][px2] = True
+
+        # Include subtle eyelid crease directly centered above the main lash arc (not stray bang tips)
+        lw = max(1, lx1 - lx0)
+        lh = max(1, ly1 - ly0)
+        for y in range(max(y0, ly0 - int(lh * 1.15)), min(y1 + 1, ly1 + int(lh * 0.35))):
+            for x in range(max(x0, lx0 + int(lw * 0.08)), min(x1 + 1, lx1 - int(lw * 0.08))):
+                r, g, b, a = px[x, y]
+                if a > 30 and (0.299 * r + 0.587 * g + 0.114 * b) < 175.0:
+                    # Only horizontal crease pixels well inside the arch width
+                    if y < ly0 - 2 and y >= ly0 - int(lh * 0.95):
+                        keep[y][x] = True
+
+        # Dilate kept lash core by 3px to preserve smooth anti-aliased edges around eyelashes
+        for y in range(max(y0, ly0 - int(lh * 1.15)), min(y1 + 1, ly1 + int(lh * 0.55))):
+            for x in range(max(x0, lx0 - 4), min(x1 + 1, lx1 + 5)):
+                if px[x, y][3] <= 12:
+                    continue
+                near = False
+                for dy in range(-3, 4):
+                    ny2 = y + dy
+                    if 0 <= ny2 < h:
+                        for dx in range(-3, 4):
+                            nx2 = x + dx
+                            if 0 <= nx2 < w and keep[ny2][nx2]:
+                                near = True
+                                break
+                    if near:
+                        break
+                if near:
+                    op[x, y] = px[x, y]
+    return out
 
 
 def sample_lineart_color(lash_img: Image.Image, fallback: tuple[int, int, int] = (72, 48, 68)) -> tuple[int, int, int]:

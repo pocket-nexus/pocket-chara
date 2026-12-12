@@ -89,6 +89,18 @@ function buildLayerPrompts(chromaDesc) {
         `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the headwear, hair accessories, glasses, animal ears, or top ahoge strand on a ${chromaDesc} background. Remove everything else (face, body, hair) at the exact same pixel position and scale.`,
     },
     {
+      id: "eyes_no_iris",
+      optional: false,
+      prompt:
+        `Live2D semantic eye decomposition. From this exact anime character portrait, keep the head, face, hair, front bangs, body, accessories, mouth, eyebrows, eyelashes, upper eyelid creases, eye outlines, pose, framing, and ${chromaDesc} background 100% pixel-identical at the exact same position and scale. ONLY erase the colored irises, pupils, and eye catchlights inside both eyes and fill the empty eyeball interior with smooth, clean pure white sclera, keeping all eyelashes and eye outlines completely intact and untouched.`,
+    },
+    {
+      id: "eyes_closed",
+      optional: true,
+      prompt:
+        `Live2D expression sheet variant. From this exact anime character portrait, keep the head, hair, front bangs, body, accessories, mouth, eyebrows, pose, framing, and ${chromaDesc} background 100% pixel-identical at the exact same position and scale, and ONLY change both open eyes to peacefully closed sleeping/blinking anime eyes (clean, delicate gentle downward-curved eyelashes matching the character's exact lineart style, with smooth skin where the open eyeballs used to be).`,
+    },
+    {
       id: "expr_happy",
       optional: true,
       prompt:
@@ -189,7 +201,9 @@ async function detectRigWithVision({ apiKey, model, masterPath }) {
     '{"headCx":0.5,"headCy":0.46,"headRx":0.22,"headRy":0.25,"neckY":0.70,' +
     '"eyeBox":[x0,y0,x1,y1],"mouthBox":[x0,y0,x1,y1],"blushBox":[x0,y0,x1,y1],' +
     '"accStyle":"none|cat_ears_ahoge|ears_only|hat_rigid|glasses|hairpin",' +
+    '"accDz":-0.04..0.09,' +
     '"hairBackSway":0.0..1.2,"hairSideSway":0.0..1.2,"bangsSway":0.5..1.2}. ' +
+    "accDz is depth relief relative to head center: +0.085 for hairpins on front bangs, +0.055 for glasses, +0.02 for hats, -0.04 for top/back cat ears. " +
     "eyeBox must tightly wrap both open eyes horizontally and vertically with slight margin. " +
     "mouthBox must tightly wrap the mouth. blushBox sits under the eyes across both cheeks.";
 

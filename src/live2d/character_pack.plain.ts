@@ -20,7 +20,8 @@
  *     [16..17] defaultTheme (0=midnight,1=sakura,2=ocean), defaultPhysics (0=soft,1=balanced,2=bouncy)
  *     [18..19] eyeSpanX, eyeSpanY
  *     [20..21] layerMask, exprMask
- *     [22..23] reserved
+ *     [22]     accDz (depth relief relative to head center; 0 = infer from accStyle)
+ *     [23]     reserved
  *
  *   Section Counts (4 bytes at offset 160):
  *     meshCount (u16, 12), texCount (u16, <= 17)
@@ -84,6 +85,15 @@ export interface CharacterRigConfig {
   readonly eyeSpanY: number;
   readonly layerMask: number;
   readonly exprMask: number;
+  readonly accDz: number;
+}
+
+export function defaultAccDzForStyle(accStyle: number): number {
+  if (accStyle === ACC_STYLE_HAIRPIN) return 0.085;
+  if (accStyle === ACC_STYLE_GLASSES) return 0.055;
+  if (accStyle === ACC_STYLE_HAT_RIGID) return 0.02;
+  if (accStyle === ACC_STYLE_CAT_EARS_AHOGE || accStyle === ACC_STYLE_EARS_ONLY) return -0.04;
+  return 0.0;
 }
 
 export interface CharacterMeshLayer {
@@ -144,10 +154,11 @@ export const DEFAULT_MIKA_RIG: CharacterRigConfig = {
   bangsSway: 1.0,
   defaultTheme: 0,
   defaultPhysics: 1,
-  eyeSpanX: 1.0,
-  eyeSpanY: 1.0,
+  eyeSpanX: 1.28,
+  eyeSpanY: 0.53,
   layerMask: 0x0fff,
   exprMask: 0x001f,
+  accDz: -0.04,
 };
 
 export function createMikaDefaultPack(): CharacterPackSpec {
@@ -206,6 +217,12 @@ export function rigConfigFromFloats(arr: ArrayLike<number>): CharacterRigConfig 
   };
   const headRx = Math.max(0.08, Math.min(0.45, f(2, 0.22)));
   const headRy = Math.max(0.08, Math.min(0.45, f(3, 0.25)));
+  const accStyle = Math.round(f(12, ACC_STYLE_CAT_EARS_AHOGE));
+  const rawAccDz = f(22, 0.0);
+  const accDz =
+    Math.abs(rawAccDz) > 1e-4
+      ? Math.max(-0.25, Math.min(0.25, rawAccDz))
+      : defaultAccDzForStyle(accStyle);
   return {
     headCx: Math.max(0.2, Math.min(0.8, f(0, 0.5))),
     headCy: Math.max(0.15, Math.min(0.75, f(1, 0.46))),
@@ -219,7 +236,7 @@ export function rigConfigFromFloats(arr: ArrayLike<number>): CharacterRigConfig 
     accSplitR: Math.max(0.52, Math.min(0.95, f(9, 0.66))),
     accEarSeamY: Math.max(0.05, Math.min(0.6, f(10, 0.36))),
     accAhogeSeamY: Math.max(0.02, Math.min(0.4, f(11, 0.15))),
-    accStyle: Math.round(f(12, ACC_STYLE_CAT_EARS_AHOGE)),
+    accStyle,
     hairBackSway: Math.max(0.0, Math.min(2.0, f(13, 1.0))),
     hairSideSway: Math.max(0.0, Math.min(2.0, f(14, 1.0))),
     bangsSway: Math.max(0.0, Math.min(2.0, f(15, 1.0))),
@@ -229,6 +246,7 @@ export function rigConfigFromFloats(arr: ArrayLike<number>): CharacterRigConfig 
     eyeSpanY: Math.max(0.2, Math.min(2.0, f(19, 1.0))),
     layerMask: Math.round(f(20, 0x0fff)) & 0x0fff,
     exprMask: Math.round(f(21, 0x001f)) & 0x001f,
+    accDz,
   };
 }
 

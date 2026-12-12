@@ -24,6 +24,7 @@ _spec.loader.exec_module(_bc)
 build_hair_exclusion_mask = _bc.build_hair_exclusion_mask
 chromakey_despill = _bc.chromakey_despill
 chromakey_despill_adaptive = _bc.chromakey_despill_adaptive
+clean_eye_expression_layer = _bc.clean_eye_expression_layer
 detect_chroma_key = _bc.detect_chroma_key
 draw_blink_eyes = _bc.draw_blink_eyes
 draw_blush = _bc.draw_blush
@@ -765,8 +766,9 @@ def main():
 
     print(f"1. Loading decomposed raw layers for '{display_name}' ({slug}) from {raw_dir}...")
     raw_master = load_raw("master")
+    raw_no_iris = load_raw_opt("eyes_no_iris")
     raw_happy = load_raw_opt("expr_happy")
-    raw_blink = load_raw_opt("expr_blink")
+    raw_blink = load_raw_opt("eyes_closed") or load_raw_opt("expr_blink")
     raw_hair_back = load_raw_opt("hair_back")
     raw_body = load_raw("body")
     raw_head = load_raw("head_base")
@@ -839,10 +841,16 @@ def main():
     mouth_box = tuple(float(x) for x in cfg["mouthBox"])
     blush_box = tuple(float(x) for x in cfg["blushBox"])
 
-    print("3. Extracting anatomy-aware color-agnostic eyes, mouths, blush & adaptive expressions...")
+    eye_mode_label = "Nano Banana semantic (`eyes_no_iris`)" if raw_no_iris is not None else "fallback anatomy heuristic"
+    print(f"3. Extracting eyes ({eye_mode_label}), mouths, blush & expressions...")
     raw_head_resized = raw_head.resize((W, H), Image.Resampling.LANCZOS) if raw_head.size != (W, H) else raw_head
     eye_sclera, eye_iris, eye_lash, eye_metrics = make_sclera_iris_lash(
-        raw_master, raw_head_resized, eye_box, hair_mask=hair_mask, return_metrics=True
+        raw_master,
+        raw_head_resized,
+        eye_box,
+        hair_mask=hair_mask,
+        return_metrics=True,
+        no_iris_img=raw_no_iris,
     )
 
     # For auto-detected eye boxes, re-center vertically onto the measured iris center if off-center!
@@ -859,21 +867,29 @@ def main():
             )
             cfg["eyeBox"] = list(eye_box)
             eye_sclera, eye_iris, eye_lash, eye_metrics = make_sclera_iris_lash(
-                raw_master, raw_head_resized, eye_box, hair_mask=hair_mask, return_metrics=True
+                raw_master,
+                raw_head_resized,
+                eye_box,
+                hair_mask=hair_mask,
+                return_metrics=True,
+                no_iris_img=raw_no_iris,
             )
 
     line_rgb = sample_lineart_color(eye_lash)
 
     if raw_happy is not None:
         raw_happy_r = raw_happy.resize((W, H), Image.Resampling.LANCZOS) if raw_happy.size != (W, H) else raw_happy
-        eyes_happy = extract_diff_layer(
-            raw_happy_r,
-            raw_head_resized,
-            eye_box,
-            threshold_lo=16.0,
-            threshold_hi=45.0,
-            exclude_mask=hair_mask,
-            skin_filter=True,
+        eyes_happy = clean_eye_expression_layer(
+            extract_diff_layer(
+                raw_happy_r,
+                raw_head_resized,
+                eye_box,
+                threshold_lo=16.0,
+                threshold_hi=45.0,
+                exclude_mask=hair_mask,
+                skin_filter=True,
+            ),
+            eye_metrics=eye_metrics,
         )
         mouth_happy = extract_diff_layer(
             raw_happy_r, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=38.0, exclude_mask=hair_mask
@@ -887,14 +903,17 @@ def main():
 
     if raw_blink is not None:
         raw_blink_r = raw_blink.resize((W, H), Image.Resampling.LANCZOS) if raw_blink.size != (W, H) else raw_blink
-        eyes_blink = extract_diff_layer(
-            raw_blink_r,
-            raw_head_resized,
-            eye_box,
-            threshold_lo=16.0,
-            threshold_hi=45.0,
-            exclude_mask=hair_mask,
-            skin_filter=True,
+        eyes_blink = clean_eye_expression_layer(
+            extract_diff_layer(
+                raw_blink_r,
+                raw_head_resized,
+                eye_box,
+                threshold_lo=16.0,
+                threshold_hi=45.0,
+                exclude_mask=hair_mask,
+                skin_filter=True,
+            ),
+            eye_metrics=eye_metrics,
         )
     else:
         eyes_blink = draw_blink_eyes((128, 64), line_rgb=line_rgb, eye_metrics=eye_metrics)
@@ -1027,6 +1046,7 @@ def main():
                 mask_images=[eye_lash, eyes_happy, eyes_blink],
                 alpha_thresh=24,
                 pad=2,
+                sub_cols=2,
             ),
         ),
         (
@@ -1182,8 +1202,17 @@ def main():
     bangs_sway = float(cfg.get("bangsSway", 1.0))
     default_theme_code = THEME_MAP.get(str(cfg.get("defaultTheme", "midnight")), 0)
     default_phys_code = PHYSICS_MAP.get(str(cfg.get("defaultPhysics", "balanced")), 1)
-    eye_span_x = float(cfg.get("eyeSpanX", 1.0))
-    eye_span_y = float(cfg.get("eyeSpanY", 1.0))
+    eye_span_x = float(cfg.get("eyeSpanX", eye_metrics.get("eyeSpanX", 1.0)))
+    eye_span_y = float(cfg.get("eyeSpanY", eye_metrics.get("eyeSpanY", 1.0)))
+    default_acc_dz_map = {
+        "none": 0.0,
+        "cat_ears_ahoge": -0.04,
+        "ears_only": -0.04,
+        "hat_rigid": 0.02,
+        "glasses": 0.055,
+        "hairpin": 0.085,
+    }
+    acc_dz = float(cfg.get("accDz", default_acc_dz_map.get(acc_style_str, 0.0)))
 
     rig_floats = [
         float(cfg["headCx"]),
@@ -1208,7 +1237,7 @@ def main():
         eye_span_y,
         float(layer_mask),
         float(expr_mask),
-        0.0,
+        acc_dz,
         0.0,
     ]
 
@@ -1232,8 +1261,11 @@ def main():
             "irisCenterY": iris_center_y,
             "mouthCenterY": mouth_center_y,
             "accStyle": acc_style_str,
+            "accDz": acc_dz,
             "accSplitL": acc_split_l,
             "accSplitR": acc_split_r,
+            "eyeSpanX": eye_span_x,
+            "eyeSpanY": eye_span_y,
             "hairBackSway": hair_back_sway,
             "hairSideSway": hair_side_sway,
             "bangsSway": bangs_sway,

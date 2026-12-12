@@ -204,7 +204,7 @@ function encodeRigForBridge(parsed: ParsedL2dPak): number[] {
     r.eyeSpanY,
     r.layerMask,
     r.exprMask,
-    0,
+    r.accDz,
     0,
   ];
 }
@@ -269,6 +269,9 @@ function installM5Bridge(textureMap: Record<string, number>): void {
       if (publishedGen !== bridgeCharGen) {
         publishedGen = bridgeCharGen;
         const cur = simRoster[activeCharIdx] ?? simRoster[0]!;
+        if (cbNum) {
+          cbNum("charBuiltin", cur.isBuiltInDefault ? 1 : 0);
+        }
         if (!cur.isBuiltInDefault && cur.parsed && cbArr) {
           const handles = new Array<number>(L2D_TEX_SLOT_COUNT).fill(-1);
           for (const tex of cur.parsed.textures) {
@@ -599,11 +602,11 @@ function pulseButton(mask: number): void {
   if (activeMode === "wasm") {
     buttonPulseMask |= mask;
   } else if (jsHandle) {
-    if (mask & BTN_A) jsHandle.input.pressButton("A");
-    if (mask & BTN_B) jsHandle.input.pressButton("B");
+    if (mask & BTN_A) jsHandle.input.setButton("A", true);
+    if (mask & BTN_B) jsHandle.input.setButton("B", true);
     window.setTimeout(() => {
-      if (mask & BTN_A) jsHandle?.input.releaseButton("A");
-      if (mask & BTN_B) jsHandle?.input.releaseButton("B");
+      if (mask & BTN_A) jsHandle?.input.setButton("A", false);
+      if (mask & BTN_B) jsHandle?.input.setButton("B", false);
     }, 60);
   }
 }
