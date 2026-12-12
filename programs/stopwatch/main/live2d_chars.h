@@ -22,9 +22,9 @@
 extern "C" {
 #endif
 
-/* Mount `/spiflash` (if needed), scan `/spiflash/chars/*.l2d.pak`, and load
- * the persisted active selection index. Call once during boot before starting
- * `m5_pocket_app_start`. */
+/* Mount `/spiflash` (if needed), scan `.l2d.pak` files in `/spiflash/chars`, and
+ * load the persisted active selection index. Call once during boot before
+ * starting `m5_pocket_app_start`. */
 esp_err_t live2d_chars_init(void);
 
 /* Call from `before_frame` on the app task. Applies any pending character

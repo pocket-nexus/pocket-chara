@@ -1,0 +1,55 @@
+{
+  "id": "sora",
+  "name": "Sora",
+  "rig": {
+    "headCx": 0.5,
+    "headCy": 0.3618,
+    "headRx": 0.196,
+    "headRy": 0.2215,
+    "neckY": 0.6203,
+    "eyeCenterY": 0.38670000000000004,
+    "irisCenterY": 0.38370000000000004,
+    "mouthCenterY": 0.51185,
+    "accStyle": "hairpin",
+    "accSplitL": 0.37,
+    "accSplitR": 0.66,
+    "hairBackSway": 1.0,
+    "hairSideSway": 1.0,
+    "bangsSway": 1.0,
+    "eyeBox": [
+      0.3228,
+      0.3169,
+      0.6772,
+      0.4565
+    ],
+    "mouthBox": [
+      0.4284,
+      0.4613,
+      0.5716,
+      0.5624
+    ],
+    "blushBox": [
+      0.3379,
+      0.4028,
+      0.6621,
+      0.5135
+    ]
+  },
+  "metrics": {
+    "vertices": 108,
+    "triangles": 87,
+    "activeAreaPct": 133.0,
+    "psramBytes1x": 303104,
+    "pakBytesStopwatch": 306944,
+    "pakBytesTab5": 1216256,
+    "lineartRgb": [
+      88,
+      94,
+      77
+    ]
+  },
+  "paks": {
+    "stopwatch": "assets/characters/sora/sora-stopwatch.l2d.pak",
+    "tab5": "assets/characters/sora/sora-tab5.l2d.pak"
+  }
+}

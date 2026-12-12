@@ -13,6 +13,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_rom_crc.h"
+#include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
@@ -32,7 +33,11 @@
 
 static const char *TAG = "live2d_chars";
 
+#ifndef L2D_BASE_PATH
 #define BASE_PATH "/spiflash"
+#else
+#define BASE_PATH L2D_BASE_PATH
+#endif
 #define CHARS_DIR BASE_PATH "/chars"
 #define ACTIVE_FILE CHARS_DIR "/active.txt"
 
@@ -49,8 +54,8 @@ static const char *TAG = "live2d_chars";
 #define AP_URL "http://192.168.4.1"
 #define DNS_PORT 53
 
-extern const char upload_html_start[] asm("_binary_live2d_upload_ap_html_start");
-extern const char upload_html_end[] asm("_binary_live2d_upload_ap_html_end");
+extern const char upload_html_start[] __asm__("_binary_live2d_upload_ap_html_start");
+extern const char upload_html_end[] __asm__("_binary_live2d_upload_ap_html_end");
 
 typedef struct {
   bool builtin;
@@ -164,7 +169,7 @@ static int cmp_char_entry(const void *a, const void *b) {
   return strcasecmp(ca->file, cb->file);
 }
 
-/* Scan `/spiflash/chars/*.l2d.pak`. Must be called on an internal-RAM stack! */
+/* Scan `.l2d.pak` files in `/spiflash/chars`. Must be called on an internal-RAM stack! */
 static void scan_chars_locked(const char *prefer_id) {
   memset(s_chars, 0, sizeof(s_chars));
   s_chars[0].builtin = true;
@@ -179,7 +184,7 @@ static void scan_chars_locked(const char *prefer_id) {
       while ((ent = readdir(dir)) != NULL && s_char_count < MAX_CHARS) {
         if (!has_pak_suffix(ent->d_name))
           continue;
-        char full[96];
+        char full[256];
         snprintf(full, sizeof(full), "%s/%s", CHARS_DIR, ent->d_name);
         struct stat st;
         if (stat(full, &st) != 0 || st.st_size < (off_t)(L2D_PAK_HEADER_SIZE + L2D_PAK_RIG_BYTES + 4))
@@ -233,9 +238,10 @@ esp_err_t live2d_chars_init(void) {
   for (unsigned i = 0; i < L2D_TEX_SLOT_COUNT; i++)
     s_ext_handles[i] = -1;
 
-  /* Try mounting `storage` FAT partition (or reuse if already mounted by badge.c). */
-  struct stat st;
-  if (stat(BASE_PATH, &st) == 0) {
+  /* Reuse `/spiflash` if already mounted by stopwatch_services/badge.c. */
+  DIR *probe = opendir(BASE_PATH);
+  if (probe) {
+    closedir(probe);
     s_storage_ready = true;
   } else {
     const esp_vfs_fat_mount_config_t cfg = {
@@ -279,7 +285,7 @@ esp_err_t live2d_chars_init(void) {
 }
 
 typedef struct {
-  char path[96];
+  char path[256];
   uint8_t *buf;
   size_t len;
 } read_pak_ctx_t;
@@ -602,7 +608,7 @@ static esp_err_t http_upload_pak(httpd_req_t *req) {
     return httpd_resp_sendstr(req, "Invalid L2DP header or CRC32 mismatch");
   }
 
-  char full[96];
+  char full[256];
   snprintf(full, sizeof(full), "%s/%s", CHARS_DIR, file);
   FILE *f = fopen(full, "wb");
   if (!f) {
@@ -653,7 +659,7 @@ static esp_err_t http_delete(httpd_req_t *req) {
       httpd_query_key_value(query, "file", raw_file, sizeof(raw_file)) ==
           ESP_OK &&
       safe_filename(raw_file, file)) {
-    char full[96];
+    char full[256];
     snprintf(full, sizeof(full), "%s/%s", CHARS_DIR, file);
     unlink(full);
     xSemaphoreTake(s_lock, portMAX_DELAY);

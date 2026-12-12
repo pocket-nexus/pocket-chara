@@ -170,8 +170,9 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
   const fullIc = spec.fullIndices ? spec.fullIndices.length : ic;
   const maxIc = fullIc > ic ? fullIc : ic;
   const byteLen = 8 + vc * 16 + maxIc * 2;
-  const buffer = new ArrayBuffer(byteLen);
-  const fullView = new Uint8Array(buffer);
+  const allocLen = (byteLen + 3) & ~3; // Float32Array requires 4-byte multiple even when maxIc is odd!
+  const buffer = new ArrayBuffer(allocLen);
+  const fullView = new Uint8Array(buffer, 0, byteLen);
   const normalByteLen = 8 + vc * 16 + ic * 2;
   const bytes = normalByteLen === byteLen ? fullView : fullView.subarray(0, normalByteLen);
   const dv = new DataView(buffer);

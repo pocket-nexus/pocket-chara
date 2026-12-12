@@ -365,7 +365,16 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
         expect(call.tex).toBeGreaterThanOrEqual(300);
       }
 
-      // Direct loadLive2DCharacterPack also updates character cleanly
+      // Direct loadLive2DCharacterPack with real Sora .l2d.pak (odd 7-triangle hairpin mesh!)
+      const soraBytes = new Uint8Array(readFileSync("assets/characters/sora/sora-stopwatch.l2d.pak"));
+      const soraParsed = parseL2dPak(soraBytes);
+      expect(soraParsed.pack.id).toBe("sora");
+      expect(soraParsed.pack.name).toBe("Sora");
+      loadLive2DCharacterPack(soraParsed.pack, customHandles, { index: 1, count: 2 });
+      stepLive2DEngine(16.67);
+      expect(getLive2DStateSnapshot().characterId).toBe("sora");
+
+      // Direct loadLive2DCharacterPack back to Mika
       loadLive2DCharacterPack(parsed.pack, customHandles, { index: 0, count: 2 });
       expect(getLive2DStateSnapshot().characterId).toBe("mika");
 

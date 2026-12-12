@@ -13,6 +13,8 @@ import {
 } from "perceus-ui/browser";
 import stopwatchApp from "../../src/stopwatch/app.tsx";
 import tab5App from "../../src/tab5/app.tsx";
+import { resetLive2DEngine } from "../../src/live2d/engine.plain.ts";
+import { resetTextureBridge } from "../../src/shared/pak_bridge.plain.ts";
 import {
   L2D_LAYER_COUNT,
   L2D_TEX_SLOT_COUNT,
@@ -396,9 +398,11 @@ function teardownActive(): void {
     wasmRafId = null;
   }
   if (jsHandle) {
-    jsHandle.destroy();
+    jsHandle.unmount();
     jsHandle = null;
   }
+  resetLive2DEngine();
+  resetTextureBridge();
   if (wasmInput) {
     wasmInput.dispose();
     wasmInput = null;
