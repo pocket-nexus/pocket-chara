@@ -1,0 +1,78 @@
+{
+  "images/mika_hair_back.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_body.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_head_base.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_blush.png": {
+    "psm": 3,
+    "linear": false
+  },
+  "images/mika_eye_sclera.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_eye_iris.png": {
+    "psm": 3,
+    "linear": false
+  },
+  "images/mika_eye_lash.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_mouth_calm.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_hair_left.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_hair_right.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_hair_front.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_accessory.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_eyes_happy.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_eyes_blink.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_mouth_happy.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_mouth_surprised.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/mika_mouth_shy.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/particle_heart.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/particle_star.png": {
+    "psm": 2,
+    "linear": false
+  }
+}

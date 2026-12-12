@@ -1,0 +1,52 @@
+{
+  "name": "mika",
+  "stageSize": 352,
+  "psramBytes1x": 1712128,
+  "layers": [
+    "mika_hair_back.png",
+    "mika_body.png",
+    "mika_head_base.png",
+    "mika_hair_left.png",
+    "mika_hair_right.png",
+    "mika_hair_front.png",
+    "mika_accessory.png",
+    "mika_eye_sclera.png",
+    "mika_eye_iris.png",
+    "mika_eye_lash.png",
+    "mika_eyes_happy.png",
+    "mika_eyes_blink.png",
+    "mika_mouth_calm.png",
+    "mika_mouth_happy.png",
+    "mika_mouth_surprised.png",
+    "mika_mouth_shy.png",
+    "mika_blush.png",
+    "particle_heart.png",
+    "particle_star.png"
+  ],
+  "anchors": {
+    "eyes": {
+      "left": 106,
+      "top": 146,
+      "width": 140,
+      "height": 54
+    },
+    "mouth": {
+      "left": 148,
+      "top": 200,
+      "width": 56,
+      "height": 40
+    },
+    "blush": {
+      "left": 112,
+      "top": 176,
+      "width": 128,
+      "height": 44
+    },
+    "accessory": {
+      "left": 0,
+      "top": 0,
+      "width": 352,
+      "height": 176
+    }
+  }
+}

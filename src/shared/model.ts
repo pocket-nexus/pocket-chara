@@ -1,0 +1,196 @@
+/**
+ * Minimal Perceus-UI v1 linear model for Mika Live2D HUD & Controls.
+ *
+ * All 60 Hz continuous ArtMesh vertex deformation, 3-segment hair pendulums,
+ * 2.5D head/body follow, independent L/R eyelid morphing, and IMU tilt run
+ * zero-alloc in `src/live2d/engine.plain.ts` via PocketJS `OP.setMesh`.
+ *
+ * This linear model ONLY holds discrete UI state so 99% of frames perform zero
+ * Perceus-UI transactions and zero view reconciliation.
+ */
+
+import { tx, type Focus } from "perceus-ui";
+import {
+  configureLive2DStage,
+  consumeLive2DHudDirty,
+  cycleLive2DMoodCode,
+  getLive2DMoodCode,
+  live2DQuickTap,
+  live2DTouchEnd,
+  live2DTouchMove,
+  live2DTouchStart,
+  setLive2DDrawerOpen,
+  setLive2DExplode,
+  setLive2DMood,
+  setLive2DOptions,
+  stepLive2DEngine,
+  triggerLive2DMotion,
+  type Live2DMood,
+  type Live2DMotion,
+} from "../live2d/engine.plain";
+import {
+  bootLive2DTextures,
+  hwBatteryPct,
+  hwCharging,
+  hwHour,
+  hwMinute,
+  syncHardwareSensors,
+} from "./pak_bridge.plain";
+
+export type DeviceKind = "stopwatch" | "tab5";
+export type StageTheme = "midnight" | "sakura" | "ocean";
+
+export interface Live2DAppModel {
+  device: DeviceKind;
+  mood: Live2DMood;
+  theme: StageTheme;
+  explodeOn: boolean;
+  imuEnabled: boolean;
+  autoGaze: boolean;
+  physicsLevel: number; // 0 = Soft, 1 = Balanced, 2 = Bouncy
+  drawerOpen: boolean;
+  hour: number;
+  minute: number;
+  batteryPct: number;
+  charging: boolean;
+}
+
+export function createInitialModel(device: DeviceKind): Live2DAppModel {
+  bootLive2DTextures();
+  if (device === "stopwatch") {
+    configureLive2DStage(428, 19, 42);
+  } else {
+    configureLive2DStage(360, 0, 8);
+  }
+  return {
+    device,
+    mood: "calm",
+    theme: "midnight",
+    explodeOn: false,
+    imuEnabled: true,
+    autoGaze: true,
+    physicsLevel: 1,
+    drawerOpen: false,
+    hour: 10,
+    minute: 30,
+    batteryPct: 92,
+    charging: false,
+  };
+}
+
+export function moodFromCode(code: number): Live2DMood {
+  if (code === 1) return "happy";
+  if (code === 2) return "wink";
+  if (code === 3) return "shy";
+  if (code === 4) return "surprised";
+  if (code === 5) return "sleepy";
+  return "calm";
+}
+
+export function moodLabel(mood: Live2DMood): string {
+  if (mood === "happy") return "Happy";
+  if (mood === "wink") return "Wink";
+  if (mood === "shy") return "Shy";
+  if (mood === "surprised") return "Surprised";
+  if (mood === "sleepy") return "Sleepy";
+  return "Normal";
+}
+
+const syncMoodOnly = tx((m: Live2DAppModel, moodCode: number) => {
+  m.mood = moodFromCode(moodCode);
+});
+
+/**
+ * 60 Hz frame step: runs the zero-alloc Live2D ArtMesh engine and submits
+ * deformed vertices via PocketJS `OP.setMesh`.
+ */
+export function stepAppFrame(m: Focus<Live2DAppModel>, dtMs: number): void {
+  stepLive2DEngine(dtMs);
+  if (consumeLive2DHudDirty()) {
+    syncMoodOnly(m, getLive2DMoodCode() | 0);
+  }
+}
+
+export const syncClockBattery = tx((m: Live2DAppModel) => {
+  syncHardwareSensors();
+  const h = hwHour() | 0;
+  const min = hwMinute() | 0;
+  const bat = hwBatteryPct() | 0;
+  const chg = Boolean(hwCharging());
+  if (m.hour !== h) m.hour = h;
+  if (m.minute !== min) m.minute = min;
+  if (m.batteryPct !== bat) m.batteryPct = bat;
+  if (m.charging !== chg) m.charging = chg;
+});
+
+export const selectMood = tx((m: Live2DAppModel, mood: Live2DMood) => {
+  setLive2DMood(mood);
+  m.mood = mood;
+});
+
+export const cycleMood = tx((m: Live2DAppModel, dir: number) => {
+  const code = cycleLive2DMoodCode(dir >= 0 ? 1 : -1) | 0;
+  m.mood = moodFromCode(code);
+});
+
+export const toggleExplode = tx((m: Live2DAppModel) => {
+  m.explodeOn = !m.explodeOn;
+  setLive2DExplode(m.explodeOn);
+});
+
+export const toggleImu = tx((m: Live2DAppModel) => {
+  m.imuEnabled = !m.imuEnabled;
+  setLive2DOptions({ imuEnabled: m.imuEnabled });
+});
+
+export const toggleAutoGaze = tx((m: Live2DAppModel) => {
+  m.autoGaze = !m.autoGaze;
+  setLive2DOptions({ autoGaze: m.autoGaze });
+});
+
+export const cyclePhysics = tx((m: Live2DAppModel) => {
+  const next = (m.physicsLevel + 1) % 3;
+  m.physicsLevel = next;
+  const strength = next === 0 ? 0.65 : next === 2 ? 1.45 : 1.0;
+  setLive2DOptions({ physicsStrength: strength });
+});
+
+export const cycleTheme = tx((m: Live2DAppModel) => {
+  if (m.theme === "midnight") m.theme = "sakura";
+  else if (m.theme === "sakura") m.theme = "ocean";
+  else m.theme = "midnight";
+});
+
+export const toggleDrawer = tx((m: Live2DAppModel) => {
+  m.drawerOpen = !m.drawerOpen;
+  setLive2DDrawerOpen(m.drawerOpen);
+});
+
+export function playMotion(motion: Live2DMotion): void {
+  if (motion === "nod") triggerLive2DMotion("nod");
+  else if (motion === "tilt") triggerLive2DMotion("tilt");
+  else if (motion === "breeze") triggerLive2DMotion("breeze");
+  else if (motion === "bounce") triggerLive2DMotion("bounce");
+}
+
+// Pure continuous fingertip gaze/head/body follow (no dragging the sprite!)
+export function stageTouchStart(localX: number, localY: number): void {
+  live2DTouchStart(+localX, +localY);
+}
+
+export function stageTouchMove(localX: number, localY: number): void {
+  live2DTouchMove(+localX, +localY);
+}
+
+export function stageTouchEnd(): void {
+  live2DTouchEnd();
+}
+
+export function stageQuickTap(): void {
+  live2DQuickTap();
+}
+
+export function pad2(n: number): string {
+  const v = Math.max(0, n | 0);
+  return v < 10 ? `0${v}` : `${v}`;
+}

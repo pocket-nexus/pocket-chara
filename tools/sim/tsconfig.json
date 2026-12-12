@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "perceus-ui",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "baseUrl": "../..",
+    "paths": {
+      "perceus-ui": ["./vendor/quickjs-oxide/packages/perceus-ui/src/index.ts"],
+      "perceus-ui/jsx-runtime": ["./vendor/quickjs-oxide/packages/perceus-ui/src/jsx-runtime.ts"],
+      "perceus-ui/jsx-dev-runtime": ["./vendor/quickjs-oxide/packages/perceus-ui/src/jsx-dev-runtime.ts"],
+      "perceus-ui/browser": ["./vendor/quickjs-oxide/packages/perceus-ui/src/browser.ts"]
+    }
+  },
+  "include": ["./**/*.ts", "../../src/**/*.ts", "../../src/**/*.tsx"]
+}

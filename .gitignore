@@ -1,0 +1,14 @@
+# Dependencies & vendored toolchains (managed separately)
+vendor/
+node_modules/
+
+# Build & deployment outputs
+dist/
+*.tar.gz
+
+# Python & OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
+.env
+.env.local

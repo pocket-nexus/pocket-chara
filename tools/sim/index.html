@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mika Live2D — M5Stack StopWatch &amp; Tab5 (Perceus-UI + QuickJS-Oxide)</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <h1>Mika Live2D for M5Stack</h1>
+        <span class="brand-sub">Nano Banana 3 · Perceus-UI · QuickJS-Oxide</span>
+      </div>
+
+      <div class="switchers">
+        <div class="seg-group" role="group" aria-label="Target device">
+          <button id="btn-dev-stopwatch" class="seg-btn active" type="button">
+            StopWatch (466×466)
+          </button>
+          <button id="btn-dev-tab5" class="seg-btn" type="button">
+            Tab5 (640×360 @2x)
+          </button>
+        </div>
+
+        <div class="seg-group" role="group" aria-label="Runtime engine">
+          <button id="btn-mode-wasm" class="seg-btn active" type="button">
+            WASM (.oxc)
+          </button>
+          <button id="btn-mode-js" class="seg-btn" type="button">
+            Browser JS
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="stage-column">
+        <div id="device-chassis" class="chassis chassis-stopwatch">
+          <div class="bezel-inner">
+            <div id="screen-mount" class="screen-mount"></div>
+            <div id="screen-overlay" class="screen-overlay hidden"></div>
+          </div>
+          <div id="sw-hw-buttons" class="sw-hw-buttons">
+            <button id="btn-key-a" class="hw-btn hw-btn-a" type="button" title="KEY A (Cycle Expression)">KEY A · Expression</button>
+            <button id="btn-key-ab" class="hw-btn hw-btn-ab" type="button" title="KEY A+B (Explode Layers)">A+B · Layers</button>
+            <button id="btn-key-b" class="hw-btn hw-btn-b" type="button" title="KEY B (Toggle IMU Tilt)">KEY B · IMU</button>
+          </div>
+        </div>
+
+        <div class="touch-guide">
+          <span>Drag anywhere to guide eyes, 2.5D head &amp; body</span>
+          <span>KEY A cycles 6 expressions (incl. Wink &amp; Sleepy)</span>
+          <span>Tilt sliders simulate BMI270 IMU gravity follow</span>
+        </div>
+      </section>
+
+      <aside class="inspector">
+        <div class="card">
+          <h2>Hardware &amp; Sensors</h2>
+          <div class="control-row">
+            <label for="imu-x">BMI270 Tilt X <span id="imu-x-val">0.00 g</span></label>
+            <input id="imu-x" type="range" min="-1" max="1" step="0.02" value="0" />
+          </div>
+          <div class="control-row">
+            <label for="imu-y">BMI270 Tilt Y <span id="imu-y-val">0.00 g</span></label>
+            <input id="imu-y" type="range" min="-1" max="1" step="0.02" value="0" />
+          </div>
+          <div class="toggle-row">
+            <label class="check-label">
+              <input id="imu-wave" type="checkbox" />
+              <span>Gentle Auto-Sway</span>
+            </label>
+            <button id="btn-imu-reset" class="mini-btn" type="button">Center</button>
+          </div>
+          <div class="feedback-bar">
+            <div id="led-vibe" class="led">Haptic Vibe</div>
+            <div id="led-sfx" class="led">Audio Chime</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Runtime Telemetry</h2>
+          <dl class="metrics-grid">
+            <div><dt>Engine</dt><dd id="m-engine">QuickJS-Oxide WASM</dd></div>
+            <div><dt>Frame Rate</dt><dd id="m-fps">-- FPS</dd></div>
+            <div><dt>Host Ops / Frame</dt><dd id="m-ops">--</dd></div>
+            <div><dt>VM Instrs / Frame</dt><dd id="m-instrs">--</dd></div>
+            <div><dt>GC Collections</dt><dd id="m-gc">0</dd></div>
+            <div><dt>Live UI Nodes</dt><dd id="m-nodes">--</dd></div>
+          </dl>
+        </div>
+
+        <div class="card">
+          <h2>Nano Banana 3 Asset Pack</h2>
+          <p class="asset-desc">
+            12 pruned ArtMeshes (114 verts, 84 tris) baked to tight power-of-two PocketJS textures
+            (300 KiB @1x StopWatch · 1.2 MiB @2x Tab5).
+          </p>
+          <img
+            src="/preview_layers_grid.png"
+            alt="Nano Banana 3 decomposed Live2D layers"
+            class="layer-preview"
+          />
+        </div>
+      </aside>
+    </main>
+
+    <script type="module" src="/dist/main.js"></script>
+  </body>
+</html>
