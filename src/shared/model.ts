@@ -42,6 +42,7 @@ import {
   hwCharging,
   hwHour,
   hwMinute,
+  hwVibrate,
   syncHardwareSensors,
 } from "./pak_bridge.plain";
 
@@ -165,6 +166,7 @@ export const syncClockBattery = tx((m: Live2DAppModel) => {
 
 export function switchCharacter(dir: number): void {
   hwCharRequest(dir >= 0 ? "char next" : "char prev");
+  hwVibrate(14, 52);
 }
 
 export const toggleCharUploadAp = tx((m: Live2DAppModel) => {

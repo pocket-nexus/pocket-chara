@@ -443,6 +443,7 @@ static bool apply_external_pak(m5_pocket_app *app, const char_entry_t *ce,
   heap_caps_free(rctx.buf);
 
   s_char_gen++;
+  m5_pocket_bridge_set_bool("charBuiltin", false);
   m5_pocket_bridge_set_text("charId", id[0] ? id : ce->id);
   m5_pocket_bridge_set_text("charName", name[0] ? name : ce->name);
   m5_pocket_bridge_set_number("charCount", (double)count);
@@ -472,11 +473,14 @@ void live2d_chars_before_frame(m5_pocket_app *app) {
   if (ce.builtin || !apply_external_pak(app, &ce, idx, count)) {
     free_external_textures(m5_pocket_app_runtime(app));
     s_char_gen++;
+    m5_pocket_bridge_set_bool("charBuiltin", true);
     m5_pocket_bridge_set_text("charId", "mika");
     m5_pocket_bridge_set_text("charName", "Mika");
     m5_pocket_bridge_set_number("charCount", (double)count);
     m5_pocket_bridge_set_number("charIndex", 0.0);
     m5_pocket_bridge_set_number("charGen", (double)s_char_gen);
+    ESP_LOGI(TAG, "switched to built-in character 'Mika' (gen=%u)",
+             (unsigned)s_char_gen);
   }
 }
 
@@ -779,7 +783,9 @@ bool live2d_chars_handle_request(m5_pocket_app *app,
       save_active_id_locked();
       s_switch_pending = true;
     }
+    int cur = s_active_idx, cnt = s_char_count;
     xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "request 'char next' -> active=%d/%d", cur, cnt);
     return true;
   }
   if (strncmp(sub, "prev", 4) == 0) {
@@ -789,7 +795,9 @@ bool live2d_chars_handle_request(m5_pocket_app *app,
       save_active_id_locked();
       s_switch_pending = true;
     }
+    int cur = s_active_idx, cnt = s_char_count;
     xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "request 'char prev' -> active=%d/%d", cur, cnt);
     return true;
   }
   if (strncmp(sub, "select", 6) == 0) {

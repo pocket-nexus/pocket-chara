@@ -118,6 +118,7 @@ const hwState: Live2DHwState = {
   charIndex: 0,
   charGen: 0,
   charAppliedGen: 0,
+  charBuiltin: true,
   charId: "mika",
   charName: "Mika",
   charApActive: false,
@@ -339,6 +340,8 @@ function onBridgeNumber(name: string, raw: unknown): void {
     hwState.charIndex = Math.max(0, v | 0);
   } else if (name === "charGen") {
     hwState.charGen = v | 0;
+  } else if (name === "charBuiltin") {
+    hwState.charBuiltin = v > 0.5;
   } else if (name === "charApActive") {
     hwState.charApActive = v > 0.5;
   }
@@ -416,7 +419,17 @@ export function consumeBridgeCharacterUpdate(): BridgeCharacterUpdate | null {
   }
   hwState.charAppliedGen = hwState.charGen;
 
-  if (!hwState.hasBridgeCharData || !bridgeRigFloats || hwState.charIndex === 0 && hwState.charId === "mika" && !bridgeTexHandles) {
+  // Built-in default character (Mika) must ALWAYS clear stale external handles/rig
+  // from a previously active `.l2d.pak` (e.g. switching Sora -> Mika)!
+  if (
+    hwState.charBuiltin ||
+    (hwState.charIndex === 0 && hwState.charId === "mika") ||
+    !hwState.hasBridgeCharData ||
+    !bridgeRigFloats
+  ) {
+    bridgeRigFloats = null;
+    bridgeTexHandles = null;
+    hwState.hasBridgeCharData = false;
     return {
       isBuiltInDefault: true,
       pack: null,

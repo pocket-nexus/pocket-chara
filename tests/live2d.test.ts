@@ -310,15 +310,16 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
 
     // Now simulate firmware pushing "Ren" via m5.sync (charGen=1)
     const requests: string[] = [];
-    let pushed = false;
+    let bridgeStage = 1;
     (globalThis as { m5?: unknown }).m5 = {
       sync(
         cbNum?: (name: string, val: number) => void,
         cbTxt?: (name: string, val: string) => void,
         cbArr?: (name: string, val: number[]) => void,
       ) {
-        if (!pushed && cbNum && cbTxt && cbArr) {
-          pushed = true;
+        if (bridgeStage === 1 && cbNum && cbTxt && cbArr) {
+          bridgeStage = 0;
+          cbNum("charBuiltin", 0);
           cbTxt("charId", "ren");
           cbTxt("charName", "Ren");
           cbNum("charCount", 2);
@@ -345,6 +346,16 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
             );
           }
           cbNum("charGen", 1);
+        } else if (bridgeStage === 2 && cbNum && cbTxt) {
+          // Exact hardware switch sequence from external pack (idx=1) -> built-in Mika (idx=0):
+          // firmware does NOT re-send charRig / charTexHandles!
+          bridgeStage = 0;
+          cbNum("charBuiltin", 1);
+          cbTxt("charId", "mika");
+          cbTxt("charName", "Mika");
+          cbNum("charCount", 2);
+          cbNum("charIndex", 0);
+          cbNum("charGen", 2);
         }
       },
       request(cmd: string) {
@@ -363,6 +374,20 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
       expect(meshCalls.size).toBe(9);
       for (const [, call] of meshCalls) {
         expect(call.tex).toBeGreaterThanOrEqual(300);
+      }
+
+      // Switch from external character back to built-in Mika via bridge (must clear stale external handles!)
+      meshCalls.clear();
+      bridgeStage = 2;
+      app.tick(2);
+      const mikaSnap = getLive2DStateSnapshot();
+      expect(mikaSnap.characterId).toBe("mika");
+      expect(mikaSnap.characterName).toBe("Mika");
+      expect(mikaSnap.characterIndex).toBe(0);
+      expect(mikaSnap.characterCount).toBe(2);
+      expect(meshCalls.size).toBe(11);
+      for (const [, call] of meshCalls) {
+        expect(call.tex).toBeLessThan(300);
       }
 
       // Direct loadLive2DCharacterPack with real Sora .l2d.pak (odd 7-triangle hairpin mesh!)
