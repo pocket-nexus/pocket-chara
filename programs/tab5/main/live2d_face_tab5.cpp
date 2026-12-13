@@ -13,6 +13,7 @@
  */
 #include "live2d_face_tab5.h"
 
+#include "driver/i2c_master.h"
 #include "esp_cam_sensor_xclk.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -40,12 +41,18 @@ static const char *TAG = "tab5_face";
 
 #define TAB5_CAM_XCLK_GPIO GPIO_NUM_36
 #define TAB5_CAM_XCLK_FREQ_HZ 24000000
+#define TAB5_SC202CS_I2C_ADDR 0x36
+/* Default SC202CS 1280x720 VTS=1250 (30 FPS = 55 MB/s PSRAM DMA).
+ * Setting VTS=3750 lowers sensor output to 10 FPS (~18 MB/s) so MIPI-CSI
+ * doesn't starve MIPI-DSI and dual-core Live2D texture fetches on PSRAM. */
+#define TAB5_SC202CS_VTS_10FPS 3750U
 
 #define TAB5_CAM_BUF_COUNT 2
 #define TAB5_FACE_TARGET_W 256
 #define TAB5_FACE_STALE_US (1100 * 1000LL)
 #define TAB5_FACE_TASK_STACK (24 * 1024)
-#define TAB5_FACE_MIN_SCORE 0.35f
+#define TAB5_FACE_MSR_THR 0.32f
+#define TAB5_FACE_MNP_THR 0.35f
 
 /* Front camera faces the user: mirror X so user moving right yields +faceX */
 #define TAB5_FACE_MIRROR_X 1
@@ -98,6 +105,34 @@ static esp_err_t init_camera_xclk(void) {
     return err;
   }
   return ESP_OK;
+}
+
+static void throttle_sc202cs_10fps(void) {
+  i2c_master_bus_handle_t bus = m5_tab5_i2c();
+  if (!bus)
+    return;
+  i2c_device_config_t dev_cfg = {};
+  dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+  dev_cfg.device_address = TAB5_SC202CS_I2C_ADDR;
+  dev_cfg.scl_speed_hz = 400000;
+  i2c_master_dev_handle_t dev = nullptr;
+  if (i2c_master_bus_add_device(bus, &dev_cfg, &dev) != ESP_OK || !dev) {
+    return;
+  }
+  const uint8_t reg_h[3] = {0x32, 0x0e,
+                            static_cast<uint8_t>((TAB5_SC202CS_VTS_10FPS >> 8) & 0xFFU)};
+  const uint8_t reg_l[3] = {0x32, 0x0f,
+                            static_cast<uint8_t>(TAB5_SC202CS_VTS_10FPS & 0xFFU)};
+  esp_err_t e1 = i2c_master_transmit(dev, reg_h, sizeof(reg_h), 50);
+  esp_err_t e2 = i2c_master_transmit(dev, reg_l, sizeof(reg_l), 50);
+  (void)i2c_master_bus_rm_device(dev);
+  if (e1 == ESP_OK && e2 == ESP_OK) {
+    ESP_LOGI(TAG, "SC202CS VTS=%u (~10 FPS, 3x lower CSI PSRAM DMA)",
+             (unsigned)TAB5_SC202CS_VTS_10FPS);
+  } else {
+    ESP_LOGW(TAG, "SC202CS VTS throttle skipped (%s/%s)",
+             esp_err_to_name(e1), esp_err_to_name(e2));
+  }
 }
 
 static int open_csi_rgb565(uint32_t *out_w, uint32_t *out_h) {
@@ -204,20 +239,21 @@ static void face_track_task(void *arg) {
   face_cam_ctx_t *ctx = static_cast<face_cam_ctx_t *>(arg);
 
   HumanFaceDetect *detector =
-      new HumanFaceDetect(HumanFaceDetect::ESPDET_PICO_224_224_FACE, false);
+      new HumanFaceDetect(HumanFaceDetect::MSRMNP_S8_V1, false);
   if (!detector) {
     ESP_LOGW(TAG, "failed to create HumanFaceDetect");
     vTaskDelete(NULL);
     return;
   }
-  detector->set_score_thr(TAB5_FACE_MIN_SCORE, 0);
+  detector->set_score_thr(TAB5_FACE_MSR_THR, 0);
+  detector->set_score_thr(TAB5_FACE_MNP_THR, 1);
 
   portENTER_CRITICAL(&s_face_mux);
   s_face.ready = true;
   portEXIT_CRITICAL(&s_face_mux);
 
   ESP_LOGI(TAG, "ready on core %d: CSI %" PRIu32 "x%" PRIu32 " -> %" PRIu32 "x%" PRIu32
-                " RGB565LE (rot=0, step=%" PRIu32 "), ESPDET_PICO_224_224",
+                " RGB565LE (rot=0, step=%" PRIu32 "), MSRMNP_S8_V1 + grey-world WB",
            (int)xPortGetCoreID(), ctx->src_w, ctx->src_h, ctx->dst_w, ctx->dst_h, ctx->step);
 
   int64_t last_log_us = esp_timer_get_time();
@@ -255,6 +291,7 @@ static void face_track_task(void *arg) {
       int buf_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
       if (ioctl(ctx->fd, VIDIOC_STREAMON, &buf_type) == 0) {
         streaming = true;
+        throttle_sc202cs_10fps();
         ESP_LOGI(TAG, "CSI stream resumed");
       } else {
         vTaskDelay(pdMS_TO_TICKS(200));
@@ -295,7 +332,7 @@ static void face_track_task(void *arg) {
     const dl::detect::result_t *best = nullptr;
     int best_area = 0;
     for (const auto &res : results) {
-      if (res.score < TAB5_FACE_MIN_SCORE || res.box.size() < 4)
+      if (res.score < TAB5_FACE_MNP_THR || res.box.size() < 4)
         continue;
       const int area = res.box_area();
       if (area > best_area) {
@@ -322,11 +359,25 @@ static void face_track_task(void *arg) {
       const float norm_y = clampf_val((cy / static_cast<float>(ctx->dst_h) - 0.5f) * 2.0f, -1.0f, 1.0f);
       const float norm_size = clampf_val((y2 - y1) / static_cast<float>(ctx->dst_h), 0.0f, 1.0f);
 
+      float norm_roll = 0.0f;
+      if (best->keypoint.size() >= 10) {
+        const float dx = static_cast<float>(best->keypoint[6] - best->keypoint[0]);
+        const float dy = static_cast<float>(best->keypoint[7] - best->keypoint[1]);
+        if (fabsf(dx) > 4.0f) {
+          const float angle = atan2f(dy, dx);
+#if TAB5_FACE_MIRROR_X
+          norm_roll = clampf_val(-angle / 0.55f, -1.0f, 1.0f);
+#else
+          norm_roll = clampf_val(angle / 0.55f, -1.0f, 1.0f);
+#endif
+        }
+      }
+
       portENTER_CRITICAL(&s_face_mux);
       s_face.detected = true;
       s_face.x = norm_x;
       s_face.y = norm_y;
-      s_face.roll = 0.0f;
+      s_face.roll = norm_roll;
       s_face.size = norm_size;
       s_face.last_seen_us = now_us;
       portEXIT_CRITICAL(&s_face_mux);
@@ -346,16 +397,16 @@ static void face_track_task(void *arg) {
       const float avg_ms = infer_count > 0
                                ? (static_cast<float>(infer_sum_us) / (1000.0f * infer_count))
                                : 0.0f;
-      ESP_LOGI(TAG, "avg_infer=%.1fms frames=%" PRIu32 " det=%d x=%.2f y=%.2f size=%.2f",
+      ESP_LOGI(TAG, "avg_infer=%.1fms frames=%" PRIu32 " det=%d x=%.2f y=%.2f roll=%.2f size=%.2f",
                avg_ms, infer_count, snap.detected ? 1 : 0,
-               snap.x, snap.y, snap.size);
+               snap.x, snap.y, snap.roll, snap.size);
       last_log_us = now_us;
       infer_count = 0;
       infer_sum_us = 0;
     }
 
-    /* Pace at ~6-7 Hz so Core 1 PPA helper stays mostly free for Live2D rasterization. */
-    vTaskDelay(pdMS_TO_TICKS(85));
+    /* Pace at ~7-8 Hz (~25 ms MSRMNP + 105 ms sleep) so Core 1 PPA stays >80% free! */
+    vTaskDelay(pdMS_TO_TICKS(105));
   }
 }
 
@@ -451,6 +502,7 @@ void live2d_face_tab5_start(void) {
     close(fd);
     return;
   }
+  throttle_sc202cs_10fps();
 
   const uint32_t step = (src_w >= TAB5_FACE_TARGET_W * 2U)
                             ? (src_w / TAB5_FACE_TARGET_W)

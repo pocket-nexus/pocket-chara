@@ -1084,10 +1084,15 @@ function submitMeshes(): void {
   const neckProjLx = neckX1 * headRx * neckPersp;
   const neckProjLy = neckY2 * headRy * neckPersp;
 
+  const wgX = warpGridX;
+  const wgY = warpGridY;
+  const lUx = LATTICE_UX;
+  const lUy = LATTICE_UY;
+  const lZ0 = LATTICE_Z0;
   for (let c = 0; c < 25; c++) {
-    const ux = LATTICE_UX[c]!;
-    const uy = LATTICE_UY[c]!;
-    const z0 = LATTICE_Z0[c]!;
+    const ux = lUx[c]!;
+    const uy = lUy[c]!;
+    const z0 = lZ0[c]!;
     const x1 = ux * cosY + z0 * sinY;
     const z1 = -ux * sinY + z0 * cosY;
     const y2 = uy * cosP + z1 * sinP;
@@ -1095,9 +1100,17 @@ function submitMeshes(): void {
     const persp = 1.0 / (1.0 - 0.11 * z2);
     const lx = x1 * headRx * persp - neckProjLx;
     const ly = y2 * headRy * persp - neckProjLy;
-    warpGridX[c] = (baseHeadX + (lx * cosZ - ly * sinZ)) * S;
-    warpGridY[c] = (baseHeadY + (lx * sinZ + ly * cosZ)) * S;
+    wgX[c] = (baseHeadX + (lx * cosZ - ly * sinZ)) * S;
+    wgY[c] = (baseHeadY + (lx * sinZ + ly * cosZ)) * S;
   }
+
+  // Head-center 2x2 Jacobian (screen-px per stage-unit) for zero-lookup local morphs
+  const inv2StepX = 0.5 * latticeInvX;
+  const inv2StepY = 0.5 * latticeInvY;
+  const jacXx = (wgX[13]! - wgX[11]!) * inv2StepX;
+  const jacYx = (wgY[13]! - wgY[11]!) * inv2StepX;
+  const jacXy = (wgX[17]! - wgX[7]!) * inv2StepY;
+  const jacYy = (wgY[17]! - wgY[7]!) * inv2StepY;
 
   // Hoist per-frame layer relief derivative vectors (dz -> screen pixels)
   const dzUnitX = (sinY * rxCosZ - cosY * sinP * rySinZ) * S;
@@ -1234,26 +1247,24 @@ function submitMeshes(): void {
       const cW = slot.cellW;
       for (let i = 0; i < vc; i++) {
         const c00 = cIdx[i]!;
-        const c10 = c00 + 1;
         const c01 = c00 + 5;
-        const c11 = c01 + 1;
-        const wb = i * 4;
+        const wb = i << 2;
         const w00 = cW[wb]!;
         const w10 = cW[wb + 1]!;
         const w01 = cW[wb + 2]!;
         const w11 = cW[wb + 3]!;
-        const base = 2 + i * 4;
+        const base = 2 + wb;
         f32[base] =
-          warpGridX[c00]! * w00 +
-          warpGridX[c10]! * w10 +
-          warpGridX[c01]! * w01 +
-          warpGridX[c11]! * w11 +
+          wgX[c00]! * w00 +
+          wgX[c00 + 1]! * w10 +
+          wgX[c01]! * w01 +
+          wgX[c01 + 1]! * w11 +
           layerOffX;
         f32[base + 1] =
-          warpGridY[c00]! * w00 +
-          warpGridY[c10]! * w10 +
-          warpGridY[c01]! * w01 +
-          warpGridY[c11]! * w11 +
+          wgY[c00]! * w00 +
+          wgY[c00 + 1]! * w10 +
+          wgY[c01]! * w01 +
+          wgY[c01 + 1]! * w11 +
           layerOffY;
       }
     } else if (sIdx === 0 || (sIdx >= 8 && sIdx <= 10)) {
@@ -1262,35 +1273,34 @@ function submitMeshes(): void {
       const cIdx = slot.cellIdx;
       const cW = slot.cellW;
       const refLen = sIdx === 0 ? 0.88 : sIdx === 10 ? 0.46 : 0.60;
-      const lenScale = clamp(slot.hairLen / refLen, 0.28, 1.35);
+      const rawLenScale = slot.hairLen / refLen;
+      const lenScale = rawLenScale < 0.28 ? 0.28 : rawLenScale > 1.35 ? 1.35 : rawLenScale;
       const hairLenPx = slot.hairLen * S;
       const invTwoL = 1.0 / (2.0 * hairLenPx + 12.0);
       for (let i = 0; i < vc; i++) {
         const c00 = cIdx[i]!;
-        const c10 = c00 + 1;
         const c01 = c00 + 5;
-        const c11 = c01 + 1;
-        const wb = i * 4;
+        const wb = i << 2;
         const w00 = cW[wb]!;
         const w10 = cW[wb + 1]!;
         const w01 = cW[wb + 2]!;
         const w11 = cW[wb + 3]!;
         let px =
-          warpGridX[c00]! * w00 +
-          warpGridX[c10]! * w10 +
-          warpGridX[c01]! * w01 +
-          warpGridX[c11]! * w11 +
+          wgX[c00]! * w00 +
+          wgX[c00 + 1]! * w10 +
+          wgX[c01]! * w01 +
+          wgX[c01 + 1]! * w11 +
           layerOffX;
         let py =
-          warpGridY[c00]! * w00 +
-          warpGridY[c10]! * w10 +
-          warpGridY[c01]! * w01 +
-          warpGridY[c11]! * w11 +
+          wgY[c00]! * w00 +
+          wgY[c00 + 1]! * w10 +
+          wgY[c01]! * w01 +
+          wgY[c01 + 1]! * w11 +
           layerOffY;
         const i6 = i * 6;
         const gy = rv[i6 + 5]!;
         // Keep scalp roots locked tightly to skull (no forehead/crown gap)
-        const t = gy <= 0.14 ? 0.0 : (gy - 0.14) / 0.86;
+        const t = gy <= 0.14 ? 0.0 : (gy - 0.14) * (1.0 / 0.86);
         const t2 = t * t;
         let localDx = 0.0;
         if (sIdx === 0) {
@@ -1309,20 +1319,25 @@ function submitMeshes(): void {
         const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
         if (localDy < -maxLift) localDy = -maxLift;
         // Rotate hair sway into head-local roll frame (cosZ, sinZ)
-        px += localDx * cosZ - localDy * sinZ;
-        py += localDx * sinZ + localDy * cosZ;
-        const base = 2 + i * 4;
-        f32[base] = px;
-        f32[base + 1] = py;
+        const base = 2 + wb;
+        f32[base] = px + localDx * cosZ - localDy * sinZ;
+        f32[base + 1] = py + localDx * sinZ + localDy * cosZ;
       }
     } else {
       // Fast Path C: Morphing face/accessory layers (eyeSclera, eyeIris, eyeLash, mouth, accessory)
-      // Local anatomical morph -> zero-division dynamic 5x5 lattice bilinear sample!
+      // Pre-baked 4-tap lattice base + local 2x2 Jacobian delta (zero dynamic cell lookup!)
+      const cIdx = slot.cellIdx;
+      const cW = slot.cellW;
       const mouthScaleX = 1.0 - (mouthScaleY - 1.0) * 0.26 + mouthF * 0.06;
       const accEarSpan = Math.max(0.08, accEarSeamY - (spec.box[1] ?? 0.05));
+      const invAccEarSpan = 1.0 / accEarSpan;
       const accAhogeSpan = Math.max(0.05, accAhogeSeamY - (spec.box[1] ?? 0.03));
-      const maxGazeDx = 0.015 * eyeSpanX;
-      const maxGazeDy = 0.012 * eyeSpanY;
+      const invAccAhogeSpan = 1.0 / accAhogeSpan;
+      const invMaxGazeDx = 1.0 / (0.015 * eyeSpanX + 1e-5);
+      const invMaxGazeDy = 1.0 / (0.012 * eyeSpanY + 1e-5);
+      const invMouthHalfW = 1.0 / mouthHalfW;
+      const archArr = eyeLashArchW;
+      const topArr = eyeLashIsTop;
 
       // Update eyeLash index slice when entering/exiting single-eye wink (zero alloc!)
       if (sIdx === 6) {
@@ -1346,118 +1361,112 @@ function submitMeshes(): void {
 
       for (let i = 0; i < vc; i++) {
         const i6 = i * 6;
-        let rx = rv[i6]!;
-        let ry = rv[i6 + 1]!;
+        const rx0 = rv[i6]!;
+        const ry0 = rv[i6 + 1]!;
         const gx = rv[i6 + 4]!;
         const gy = rv[i6 + 5]!;
+        let dx = 0.0;
+        let dy = 0.0;
 
         if (sIdx === 4) {
           const eo = gx < 0.5 ? leftEO : rightEO;
-          // Smooth continuous ramp to 0 before the 0.22 wink threshold (zero pop!)
-          const openScale = eo <= 0.16 ? 0.0 : eo > 1.14 ? 1.14 : (eo - 0.16) / 0.84;
-          ry = eyeCenterY + (ry - eyeCenterY) * openScale;
+          const openScale = eo <= 0.16 ? 0.0 : eo > 1.14 ? 1.14 : (eo - 0.16) * (1.0 / 0.84);
+          dy = (eyeCenterY - ry0) * (1.0 - openScale);
         } else if (sIdx === 5) {
           const isLeft = gx < 0.5;
           const eo = isLeft ? leftEO : rightEO;
-          const openScale = eo <= 0.16 ? 0.0 : eo > 1.12 ? 1.12 : (eo - 0.16) / 0.84;
+          const openScale = eo <= 0.16 ? 0.0 : eo > 1.12 ? 1.12 : (eo - 0.16) * (1.0 / 0.84);
           let eyeXShift =
             eyeBX * eyeSpanX * (eyeBX < 0 ? (isLeft ? 0.015 : 0.011) : isLeft ? 0.011 : 0.015);
           let eyeYShift = eyeBY * eyeSpanY * (eyeBY < 0 ? 0.005 : 0.012);
-          // Elliptical sclera-boundary clamp: iris never escapes onto cheek skin!
-          const exn = eyeXShift / (maxGazeDx + 1e-5);
-          const eyn = eyeYShift / (maxGazeDy + 1e-5);
+          const exn = eyeXShift * invMaxGazeDx;
+          const eyn = eyeYShift * invMaxGazeDy;
           const r2 = exn * exn + eyn * eyn;
           if (r2 > 1.0) {
             const invR = 1.0 / Math.sqrt(r2);
             eyeXShift *= invR;
             eyeYShift *= invR;
           }
-          rx += eyeXShift;
-          ry = irisCenterY + (ry - irisCenterY) * openScale + eyeYShift * (openScale < 1 ? openScale : 1);
+          dx = eyeXShift;
+          dy = (irisCenterY - ry0) * (1.0 - openScale) + eyeYShift * (openScale < 1 ? openScale : 1);
         } else if (sIdx === 6) {
           if (!isHappy && !bothClosed) {
             const eo = gx < 0.5 ? leftEO : rightEO;
-            const archW = i < eyeLashArchW.length ? eyeLashArchW[i]! : 0.5;
-            const isTop = i < eyeLashIsTop.length ? eyeLashIsTop[i]! === 1 : gy < 0.5;
-            const closeT = clamp(1.0 - eo, 0.0, 1.0);
+            const archW = i < archArr.length ? archArr[i]! : 0.5;
+            const isTop = i < topArr.length ? topArr[i]! === 1 : gy < 0.5;
+            const closeT = eo >= 1.0 ? 0.0 : eo <= 0.0 ? 1.0 : 1.0 - eo;
             if (!singleEyeWink && eo < 0.22) {
-              // Fallback if `mika-eyeBlink` node absent: compress cleanly toward eyeCenterY
               const lashScale = 0.12 + 0.88 * eo;
-              ry = eyeCenterY + (1.0 - eo) * 0.005 + (ry - eyeCenterY) * lashScale;
+              dy = (1.0 - eo) * 0.005 + (eyeCenterY - ry0) * (1.0 - lashScale);
             } else if (isTop) {
-              // True curved upper eyelid descent: arch center leads corners cleanly
-              const dropFactor = closeT * (0.72 + 0.28 * archW);
-              ry = ry + (eyeCenterY - ry) * dropFactor;
+              dy = (eyeCenterY - ry0) * (closeT * (0.72 + 0.28 * archW));
             } else {
-              // Lower lid rises gently during blink, and arches upward at center for eyeSmile (`^`)
-              ry = ry + (eyeCenterY - ry) * (closeT * 0.18);
+              dy = (eyeCenterY - ry0) * (closeT * 0.18);
               if (eyeSm > 0.01 && eo > 0.3) {
-                ry -= 0.014 * archW * eyeSm;
+                dy -= 0.014 * archW * eyeSm;
               }
             }
           } else {
-            ry = eyeCenterY + (ry - eyeCenterY) * (isHappy ? 0.96 + eyeSm * 0.08 : 0.96);
+            const sc = isHappy ? 0.96 + eyeSm * 0.08 : 0.96;
+            dy = (eyeCenterY - ry0) * (1.0 - sc);
           }
         } else if (sIdx === 7) {
-          // 3x2 curved mouth: area-preserving open + true corner smile/pout curvature
-          const uNorm = clamp((gx - mouthMidGx) / mouthHalfW, -1.0, 1.0);
-          const cornerW = uNorm * uNorm;
-          rx = mouthMidStageX + (rx - mouthMidStageX) * mouthScaleX;
-          ry = mouthCenterY + (ry - mouthCenterY) * mouthScaleY - mouthF * 0.013 * cornerW;
+          let uNorm = (gx - mouthMidGx) * invMouthHalfW;
+          if (uNorm < -1.0) uNorm = -1.0;
+          else if (uNorm > 1.0) uNorm = 1.0;
+          dx = (rx0 - mouthMidStageX) * (mouthScaleX - 1.0);
+          dy = (ry0 - mouthCenterY) * (mouthScaleY - 1.0) - mouthF * 0.013 * uNorm * uNorm;
         } else {
-          // Accessory morph: strictly separates rigid vs flexible accessories!
           if (accStyle === ACC_STYLE_CAT_EARS_AHOGE || accStyle === ACC_STYLE_EARS_ONLY) {
             if (gx < accSplitL) {
-              const earTip = clamp((accEarSeamY - ry) / accEarSpan, 0.0, 1.0);
-              rx -= earFoldC * 0.028 * earTip;
-              ry += earFoldC * 0.036 * earTip;
+              let earTip = (accEarSeamY - ry0) * invAccEarSpan;
+              if (earTip < 0.0) earTip = 0.0;
+              else if (earTip > 1.0) earTip = 1.0;
+              dx = -earFoldC * 0.028 * earTip;
+              dy = earFoldC * 0.036 * earTip;
             } else if (gx > accSplitR) {
-              const earTip = clamp((accEarSeamY - ry) / accEarSpan, 0.0, 1.0);
-              rx += earFoldC * 0.028 * earTip;
-              ry += earFoldC * 0.036 * earTip;
+              let earTip = (accEarSeamY - ry0) * invAccEarSpan;
+              if (earTip < 0.0) earTip = 0.0;
+              else if (earTip > 1.0) earTip = 1.0;
+              dx = earFoldC * 0.028 * earTip;
+              dy = earFoldC * 0.036 * earTip;
             } else if (accStyle === ACC_STYLE_CAT_EARS_AHOGE) {
-              const ahogeTip = clamp((accAhogeSeamY - ry) / accAhogeSpan, 0.0, 1.0);
-              rx += ahogeVal * 0.045 * ahogeTip;
-              ry -= absAhogeVal * 0.008 * ahogeTip;
+              let ahogeTip = (accAhogeSeamY - ry0) * invAccAhogeSpan;
+              if (ahogeTip < 0.0) ahogeTip = 0.0;
+              else if (ahogeTip > 1.0) ahogeTip = 1.0;
+              dx = ahogeVal * 0.045 * ahogeTip;
+              dy = -absAhogeVal * 0.008 * ahogeTip;
             }
           } else if (accStyle === ACC_STYLE_HAT_RIGID) {
-            // Rigid hat: uniform vertical bounce, ZERO parallelogram/squash shear!
-            ry += rig.bounceY * 0.032;
+            dy = rig.bounceY * 0.032;
           } else if (accStyle === ACC_STYLE_HAIRPIN) {
-            // Rigid hairpin on front bangs: tiny uniform sway with bangs, ZERO shear!
-            rx += rig.bangs * 0.004 * bangsSway;
+            dx = rig.bangs * 0.004 * bangsSway;
           }
-          // ACC_STYLE_GLASSES & ACC_STYLE_NONE stay rigidly locked to head lattice
         }
 
-        const fx = (rx - latticeX0) * latticeInvX;
-        const fy = (ry - latticeY0) * latticeInvY;
-        const ix = fx < 0 ? 0 : fx >= 4 ? 3 : fx | 0;
-        const iy = fy < 0 ? 0 : fy >= 4 ? 3 : fy | 0;
-        const tx = clamp(fx - ix, 0, 1);
-        const ty = clamp(fy - iy, 0, 1);
-        const omx = 1.0 - tx;
-        const omy = 1.0 - ty;
-        const w00 = omx * omy;
-        const w10 = tx * omy;
-        const w01 = omx * ty;
-        const w11 = tx * ty;
-        const c00 = iy * 5 + ix;
-        const c10 = c00 + 1;
+        const c00 = cIdx[i]!;
         const c01 = c00 + 5;
-        const c11 = c01 + 1;
-        const base = 2 + i * 4;
+        const wb = i << 2;
+        const w00 = cW[wb]!;
+        const w10 = cW[wb + 1]!;
+        const w01 = cW[wb + 2]!;
+        const w11 = cW[wb + 3]!;
+        const base = 2 + wb;
         f32[base] =
-          warpGridX[c00]! * w00 +
-          warpGridX[c10]! * w10 +
-          warpGridX[c01]! * w01 +
-          warpGridX[c11]! * w11 +
+          wgX[c00]! * w00 +
+          wgX[c00 + 1]! * w10 +
+          wgX[c01]! * w01 +
+          wgX[c01 + 1]! * w11 +
+          dx * jacXx +
+          dy * jacXy +
           layerOffX;
         f32[base + 1] =
-          warpGridY[c00]! * w00 +
-          warpGridY[c10]! * w10 +
-          warpGridY[c01]! * w01 +
-          warpGridY[c11]! * w11 +
+          wgY[c00]! * w00 +
+          wgY[c00 + 1]! * w10 +
+          wgY[c01]! * w01 +
+          wgY[c01 + 1]! * w11 +
+          dx * jacYx +
+          dy * jacYy +
           layerOffY;
       }
 
@@ -1474,39 +1483,30 @@ function submitMeshes(): void {
             eyeBlinkDv.setUint16(idxBase + j * 2, sideIdx[j]!, true);
           }
         }
-        // Project rest closed-eye vertices cleanly through the head warp lattice
+        const ebF32 = eyeBlinkF32;
         for (let i = 0; i < vc; i++) {
-          const i6 = i * 6;
-          const rx = rv[i6]!;
-          const ry = eyeCenterY + (rv[i6 + 1]! - eyeCenterY) * 0.96;
-          const fx = (rx - latticeX0) * latticeInvX;
-          const fy = (ry - latticeY0) * latticeInvY;
-          const ix = fx < 0 ? 0 : fx >= 4 ? 3 : fx | 0;
-          const iy = fy < 0 ? 0 : fy >= 4 ? 3 : fy | 0;
-          const tx = clamp(fx - ix, 0, 1);
-          const ty = clamp(fy - iy, 0, 1);
-          const omx = 1.0 - tx;
-          const omy = 1.0 - ty;
-          const w00 = omx * omy;
-          const w10 = tx * omy;
-          const w01 = omx * ty;
-          const w11 = tx * ty;
-          const c00 = iy * 5 + ix;
-          const c10 = c00 + 1;
+          const dy = (eyeCenterY - rv[i * 6 + 1]!) * 0.04;
+          const c00 = cIdx[i]!;
           const c01 = c00 + 5;
-          const c11 = c01 + 1;
-          const base = 2 + i * 4;
-          eyeBlinkF32[base] =
-            warpGridX[c00]! * w00 +
-            warpGridX[c10]! * w10 +
-            warpGridX[c01]! * w01 +
-            warpGridX[c11]! * w11 +
+          const wb = i << 2;
+          const w00 = cW[wb]!;
+          const w10 = cW[wb + 1]!;
+          const w01 = cW[wb + 2]!;
+          const w11 = cW[wb + 3]!;
+          const base = 2 + wb;
+          ebF32[base] =
+            wgX[c00]! * w00 +
+            wgX[c00 + 1]! * w10 +
+            wgX[c01]! * w01 +
+            wgX[c01 + 1]! * w11 +
+            dy * jacXy +
             layerOffX;
-          eyeBlinkF32[base + 1] =
-            warpGridY[c00]! * w00 +
-            warpGridY[c10]! * w10 +
-            warpGridY[c01]! * w01 +
-            warpGridY[c11]! * w11 +
+          ebF32[base + 1] =
+            wgY[c00]! * w00 +
+            wgY[c00 + 1]! * w10 +
+            wgY[c01]! * w01 +
+            wgY[c01 + 1]! * w11 +
+            dy * jacYy +
             layerOffY;
         }
         ui.setMesh(
