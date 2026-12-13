@@ -130,7 +130,7 @@ void app_main(void) {
   config.display.kind = M5_POCKET_DISPLAY_ESP_LCD;
   config.display.render_lanes = true;
   config.display.render_lanes_helper_core = 0;
-  config.display.render_lanes_band_rows = 16;
+  config.display.render_lanes_band_rows = 32;
   config.display.lcd = (pocket_display_esp_lcd_config){
       .panel = board.lcd,
       .io = board.lcd_io,

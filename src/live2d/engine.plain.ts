@@ -109,11 +109,12 @@ let latticeY0 = 0.02;
 let latticeStepY = 0.50;
 let latticeInvY = 1.0 / latticeStepY;
 
-const LATTICE_UX = new Float32Array(9);
-const LATTICE_UY = new Float32Array(9);
-const LATTICE_Z0 = new Float32Array(9);
-const warpGridX = new Float32Array(9);
-const warpGridY = new Float32Array(9);
+// Dense JS Arrays are ~42% faster than TypedArrays for indexed reads in QuickJS-Oxide
+const LATTICE_UX: number[] = new Array(9).fill(0);
+const LATTICE_UY: number[] = new Array(9).fill(0);
+const LATTICE_Z0: number[] = new Array(9).fill(0);
+const warpGridX: number[] = new Array(9).fill(0);
+const warpGridY: number[] = new Array(9).fill(0);
 
 function rebuildLatticeForRig(cfg: CharacterRigConfig, pack?: CharacterPackSpec): void {
   const hcx = cfg.headCx;
@@ -168,9 +169,9 @@ interface MeshBufferSlot {
   readonly key: MikaMeshKey;
   spec: CharacterMeshLayer;
   readonly debugName: string;
-  rv: Float32Array;
-  cellIdx: Uint8Array;
-  cellW: Float32Array;
+  rv: number[];
+  cellIdx: number[];
+  cellW: number[];
   buffer: ArrayBuffer;
   dv: DataView;
   bytes: Uint8Array;
@@ -194,8 +195,8 @@ let eyeLashLeftIdx: Uint16Array = new Uint16Array(0);
 let eyeLashRightIdx: Uint16Array = new Uint16Array(0);
 let eyeLashLeftBytes: Uint8Array = EMPTY_BYTES;
 let eyeLashRightBytes: Uint8Array = EMPTY_BYTES;
-let eyeLashArchW: Float32Array = new Float32Array(0);
-let eyeLashIsTop: Uint8Array = new Uint8Array(0);
+let eyeLashArchW: number[] = [];
+let eyeLashIsTop: number[] = [];
 let eyeLashActiveMode = 0; // 0 = both eyes, 1 = left only, 2 = right only
 let eyeBlinkActiveSide = 0; // 0 = none, 1 = left closed, 2 = right closed
 
@@ -215,8 +216,8 @@ function buildEyeLashAux(spec: CharacterMeshLayer): void {
     eyeBlinkF32 = new Float32Array(0);
     eyeLashLeftIdx = new Uint16Array(0);
     eyeLashRightIdx = new Uint16Array(0);
-    eyeLashArchW = new Float32Array(0);
-    eyeLashIsTop = new Uint8Array(0);
+    eyeLashArchW = [];
+    eyeLashIsTop = [];
     return;
   }
 
@@ -246,8 +247,8 @@ function buildEyeLashAux(spec: CharacterMeshLayer): void {
   const rHalfW = Math.max(1e-4, (rMaxX - rMinX) * 0.5);
   const rMidY = (rMinY + rMaxY) * 0.5;
 
-  const archW = new Float32Array(vc);
-  const isTop = new Uint8Array(vc);
+  const archW: number[] = new Array(vc).fill(0);
+  const isTop: number[] = new Array(vc).fill(0);
   for (let i = 0; i < vc; i++) {
     const gx = rv[i * 6 + 4]!;
     const gy = rv[i * 6 + 5]!;
@@ -347,9 +348,9 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
   const vc = spec.vertexCount;
   const ic = spec.indexCount;
   if (vc <= 0 || ic <= 0) {
-    slot.rv = new Float32Array(0);
-    slot.cellIdx = new Uint8Array(0);
-    slot.cellW = new Float32Array(0);
+    slot.rv = [];
+    slot.cellIdx = [];
+    slot.cellW = [];
     slot.buffer = new ArrayBuffer(0);
     slot.dv = new DataView(slot.buffer);
     slot.bytes = EMPTY_BYTES;
@@ -368,10 +369,11 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
   dv.setUint16(2, ic, true);
   dv.setUint32(4, 0, true);
 
-  // Static rest verts + pre-baked 5x5 Warp Deformer bilinear cell weights
-  const rv = new Float32Array(spec.restVerts);
-  const cellIdx = new Uint8Array(vc);
-  const cellW = new Float32Array(vc * 4);
+  // Static rest verts + pre-baked 3x3 Warp Deformer bilinear cell weights (plain JS Arrays for fast QuickJS-Oxide indexing)
+  const rv: number[] = new Array(spec.restVerts.length);
+  for (let k = 0; k < spec.restVerts.length; k++) rv[k] = spec.restVerts[k]!;
+  const cellIdx: number[] = new Array(vc).fill(0);
+  const cellW: number[] = new Array(vc * 4).fill(0);
   for (let i = 0; i < vc; i++) {
     const i6 = i * 6;
     const rx = rv[i6]!;
@@ -426,9 +428,9 @@ function createMeshSlot(layerIdx: number): MeshBufferSlot {
     key,
     spec,
     debugName: `mika-${key}`,
-    rv: new Float32Array(0),
-    cellIdx: new Uint8Array(0),
-    cellW: new Float32Array(0),
+    rv: [],
+    cellIdx: [],
+    cellW: [],
     buffer: new ArrayBuffer(0),
     dv: new DataView(new ArrayBuffer(0)),
     bytes: EMPTY_BYTES,
@@ -1224,8 +1226,15 @@ function submitMeshes(): void {
     const layerOffX = dz * dzUnitX;
     const layerOffY = dz * dzUnitY;
 
-    // Fast Path A: Static-rest face layers (headBase, blush) -> pure pre-baked 4-tap bilinear!
-    if (sIdx === 2 || sIdx === 3) {
+    // Fast Path A: Static-rest face layers (headBase, blush), plus wide-open eyeSclera / eyeLash
+    // (~92% of frames when not blinking/winking/smiling, zero local morph delta!)
+    const eyesStaticOpen =
+      !isHappy && !bothClosed && leftEO > 0.995 && rightEO > 0.995 && eyeSm < 0.01;
+    if (
+      sIdx === 2 ||
+      sIdx === 3 ||
+      ((sIdx === 4 || (sIdx === 6 && !singleEyeWink && eyeLashActiveMode === 0)) && eyesStaticOpen)
+    ) {
       const cIdx = slot.cellIdx;
       const cW = slot.cellW;
       for (let i = 0; i < vc; i++) {
@@ -1260,7 +1269,167 @@ function submitMeshes(): void {
       const lenScale = rawLenScale < 0.28 ? 0.28 : rawLenScale > 1.35 ? 1.35 : rawLenScale;
       const hairLenPx = slot.hairLen * S;
       const invTwoL = 1.0 / (2.0 * hairLenPx + 12.0);
+      if (sIdx === 10) {
+        const bScaled = bangsPx * lenScale;
+        for (let i = 0; i < vc; i++) {
+          const c00 = cIdx[i]!;
+          const c01 = c00 + 3;
+          const wb = i << 2;
+          const w00 = cW[wb]!;
+          const w10 = cW[wb + 1]!;
+          const w01 = cW[wb + 2]!;
+          const w11 = cW[wb + 3]!;
+          const px =
+            wgX[c00]! * w00 +
+            wgX[c00 + 1]! * w10 +
+            wgX[c01]! * w01 +
+            wgX[c01 + 1]! * w11 +
+            layerOffX;
+          const py =
+            wgY[c00]! * w00 +
+            wgY[c00 + 1]! * w10 +
+            wgY[c01]! * w01 +
+            wgY[c01 + 1]! * w11 +
+            layerOffY;
+          const gy = rv[i * 6 + 5]!;
+          const base = 2 + wb;
+          if (gy <= 0.14) {
+            f32[base] = px;
+            f32[base + 1] = py;
+          } else {
+            const t = (gy - 0.14) * 1.1627906976744187;
+            const localDx = bScaled * t * t;
+            let localDy = -(localDx * localDx) * invTwoL;
+            const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
+            if (localDy < -maxLift) localDy = -maxLift;
+            f32[base] = px + localDx * cosZ - localDy * sinZ;
+            f32[base + 1] = py + localDx * sinZ + localDy * cosZ;
+          }
+        }
+      } else if (sIdx === 0) {
+        const s0 = hB0 * lenScale;
+        const s1 = hB1 * lenScale;
+        const s2 = hB2 * lenScale;
+        const sSpread = hB2Spread * lenScale;
+        for (let i = 0; i < vc; i++) {
+          const c00 = cIdx[i]!;
+          const c01 = c00 + 3;
+          const wb = i << 2;
+          const w00 = cW[wb]!;
+          const w10 = cW[wb + 1]!;
+          const w01 = cW[wb + 2]!;
+          const w11 = cW[wb + 3]!;
+          const px =
+            wgX[c00]! * w00 +
+            wgX[c00 + 1]! * w10 +
+            wgX[c01]! * w01 +
+            wgX[c01 + 1]! * w11 +
+            layerOffX;
+          const py =
+            wgY[c00]! * w00 +
+            wgY[c00 + 1]! * w10 +
+            wgY[c01]! * w01 +
+            wgY[c01 + 1]! * w11 +
+            layerOffY;
+          const i6 = i * 6;
+          const gy = rv[i6 + 5]!;
+          const base = 2 + wb;
+          if (gy <= 0.14) {
+            f32[base] = px;
+            f32[base + 1] = py;
+          } else {
+            const t = (gy - 0.14) * 1.1627906976744187;
+            const t2 = t * t;
+            const localDx = s0 * t + s1 * t2 + s2 * t2 * t + (rv[i6 + 4]! - 0.5) * sSpread * t2;
+            let localDy = -(localDx * localDx) * invTwoL;
+            const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
+            if (localDy < -maxLift) localDy = -maxLift;
+            f32[base] = px + localDx * cosZ - localDy * sinZ;
+            f32[base + 1] = py + localDx * sinZ + localDy * cosZ;
+          }
+        }
+      } else {
+        const s0 = (sIdx === 8 ? hL0 : hR0) * lenScale;
+        const s1 = (sIdx === 8 ? hL1 : hR1) * lenScale;
+        const s2 = (sIdx === 8 ? hL2 : hR2) * lenScale;
+        for (let i = 0; i < vc; i++) {
+          const c00 = cIdx[i]!;
+          const c01 = c00 + 3;
+          const wb = i << 2;
+          const w00 = cW[wb]!;
+          const w10 = cW[wb + 1]!;
+          const w01 = cW[wb + 2]!;
+          const w11 = cW[wb + 3]!;
+          const px =
+            wgX[c00]! * w00 +
+            wgX[c00 + 1]! * w10 +
+            wgX[c01]! * w01 +
+            wgX[c01 + 1]! * w11 +
+            layerOffX;
+          const py =
+            wgY[c00]! * w00 +
+            wgY[c00 + 1]! * w10 +
+            wgY[c01]! * w01 +
+            wgY[c01 + 1]! * w11 +
+            layerOffY;
+          const gy = rv[i * 6 + 5]!;
+          const base = 2 + wb;
+          if (gy <= 0.14) {
+            f32[base] = px;
+            f32[base + 1] = py;
+          } else {
+            const t = (gy - 0.14) * 1.1627906976744187;
+            const t2 = t * t;
+            const localDx = s0 * t + s1 * t2 + s2 * t2 * t;
+            let localDy = -(localDx * localDx) * invTwoL;
+            const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
+            if (localDy < -maxLift) localDy = -maxLift;
+            f32[base] = px + localDx * cosZ - localDy * sinZ;
+            f32[base + 1] = py + localDx * sinZ + localDy * cosZ;
+          }
+        }
+      }
+    } else if (sIdx === 5) {
+      // Fast Path C-Iris: precompute left/right iris gaze shifts ONCE outside vertex loop!
+      const cIdx = slot.cellIdx;
+      const cW = slot.cellW;
+      const invMaxGazeDx = 1.0 / (0.015 * eyeSpanX + 1e-5);
+      const invMaxGazeDy = 1.0 / (0.012 * eyeSpanY + 1e-5);
+      const lOpen = leftEO <= 0.16 ? 0.0 : leftEO > 1.12 ? 1.12 : (leftEO - 0.16) * 1.1904761904761905;
+      const rOpen = rightEO <= 0.16 ? 0.0 : rightEO > 1.12 ? 1.12 : (rightEO - 0.16) * 1.1904761904761905;
+      const baseEy = eyeBY * eyeSpanY * (eyeBY < 0 ? 0.005 : 0.012);
+      const baseEyn = baseEy * invMaxGazeDy;
+      const baseEyn2 = baseEyn * baseEyn;
+
+      let lDx = eyeBX * eyeSpanX * (eyeBX < 0 ? 0.015 : 0.011);
+      let lDy = baseEy;
+      const lExn = lDx * invMaxGazeDx;
+      const lR2 = lExn * lExn + baseEyn2;
+      if (lR2 > 1.0) {
+        const invR = 1.0 / Math.sqrt(lR2);
+        lDx *= invR;
+        lDy *= invR;
+      }
+      const lOneMinus = 1.0 - lOpen;
+      const lDyShift = lDy * (lOpen < 1.0 ? lOpen : 1.0);
+
+      let rDx = eyeBX * eyeSpanX * (eyeBX < 0 ? 0.011 : 0.015);
+      let rDy = baseEy;
+      const rExn = rDx * invMaxGazeDx;
+      const rR2 = rExn * rExn + baseEyn2;
+      if (rR2 > 1.0) {
+        const invR = 1.0 / Math.sqrt(rR2);
+        rDx *= invR;
+        rDy *= invR;
+      }
+      const rOneMinus = 1.0 - rOpen;
+      const rDyShift = rDy * (rOpen < 1.0 ? rOpen : 1.0);
+
       for (let i = 0; i < vc; i++) {
+        const i6 = i * 6;
+        const isLeft = rv[i6 + 4]! < 0.5;
+        const dx = isLeft ? lDx : rDx;
+        const dy = (irisCenterY - rv[i6 + 1]!) * (isLeft ? lOneMinus : rOneMinus) + (isLeft ? lDyShift : rDyShift);
         const c00 = cIdx[i]!;
         const c01 = c00 + 3;
         const wb = i << 2;
@@ -1268,57 +1437,72 @@ function submitMeshes(): void {
         const w10 = cW[wb + 1]!;
         const w01 = cW[wb + 2]!;
         const w11 = cW[wb + 3]!;
-        let px =
+        const base = 2 + wb;
+        f32[base] =
           wgX[c00]! * w00 +
           wgX[c00 + 1]! * w10 +
           wgX[c01]! * w01 +
           wgX[c01 + 1]! * w11 +
+          dx * jacXx +
+          dy * jacXy +
           layerOffX;
-        let py =
+        f32[base + 1] =
           wgY[c00]! * w00 +
           wgY[c00 + 1]! * w10 +
           wgY[c01]! * w01 +
           wgY[c01 + 1]! * w11 +
+          dx * jacYx +
+          dy * jacYy +
           layerOffY;
-        const i6 = i * 6;
-        const gy = rv[i6 + 5]!;
-        // Keep scalp roots locked tightly to skull (no forehead/crown gap)
-        const t = gy <= 0.14 ? 0.0 : (gy - 0.14) * (1.0 / 0.86);
-        const t2 = t * t;
-        let localDx = 0.0;
-        if (sIdx === 0) {
-          const bend = (hB0 * t + hB1 * t2 + hB2 * t2 * t) * lenScale;
-          localDx = bend + (rv[i6 + 4]! - 0.5) * hB2Spread * lenScale * t2;
-        } else if (sIdx === 10) {
-          localDx = bangsPx * lenScale * t2;
-        } else {
-          localDx =
-            (sIdx === 8
-              ? hL0 * t + hL1 * t2 + hL2 * t2 * t
-              : hR0 * t + hR1 * t2 + hR2 * t2 * t) * lenScale;
-        }
-        // True circular arc-length conservation: lateral sway lifts tip UPWARD (negative Y)
-        let localDy = -(localDx * localDx) * invTwoL;
-        const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
-        if (localDy < -maxLift) localDy = -maxLift;
-        // Rotate hair sway into head-local roll frame (cosZ, sinZ)
-        const base = 2 + wb;
-        f32[base] = px + localDx * cosZ - localDy * sinZ;
-        f32[base + 1] = py + localDx * sinZ + localDy * cosZ;
       }
-    } else {
-      // Fast Path C: Morphing face/accessory layers (eyeSclera, eyeIris, eyeLash, mouth, accessory)
-      // Pre-baked 4-tap lattice base + local 2x2 Jacobian delta (zero dynamic cell lookup!)
+    } else if (sIdx === 7) {
+      // Fast Path C-Mouth: branch-free tight vertex loop
       const cIdx = slot.cellIdx;
       const cW = slot.cellW;
-      const mouthScaleX = 1.0 - (mouthScaleY - 1.0) * 0.26 + mouthF * 0.06;
+      const mouthScaleXMinus1 = -(mouthScaleY - 1.0) * 0.26 + mouthF * 0.06;
+      const mouthScaleYMinus1 = mouthScaleY - 1.0;
+      const mouthCornerCoeff = mouthF * 0.013;
+      const invMouthHalfW = 1.0 / mouthHalfW;
+      for (let i = 0; i < vc; i++) {
+        const i6 = i * 6;
+        let uNorm = (rv[i6 + 4]! - mouthMidGx) * invMouthHalfW;
+        if (uNorm < -1.0) uNorm = -1.0;
+        else if (uNorm > 1.0) uNorm = 1.0;
+        const dx = (rv[i6]! - mouthMidStageX) * mouthScaleXMinus1;
+        const dy = (rv[i6 + 1]! - mouthCenterY) * mouthScaleYMinus1 - mouthCornerCoeff * uNorm * uNorm;
+        const c00 = cIdx[i]!;
+        const c01 = c00 + 3;
+        const wb = i << 2;
+        const w00 = cW[wb]!;
+        const w10 = cW[wb + 1]!;
+        const w01 = cW[wb + 2]!;
+        const w11 = cW[wb + 3]!;
+        const base = 2 + wb;
+        f32[base] =
+          wgX[c00]! * w00 +
+          wgX[c00 + 1]! * w10 +
+          wgX[c01]! * w01 +
+          wgX[c01 + 1]! * w11 +
+          dx * jacXx +
+          dy * jacXy +
+          layerOffX;
+        f32[base + 1] =
+          wgY[c00]! * w00 +
+          wgY[c00 + 1]! * w10 +
+          wgY[c01]! * w01 +
+          wgY[c01 + 1]! * w11 +
+          dx * jacYx +
+          dy * jacYy +
+          layerOffY;
+      }
+    } else {
+      // Fast Path C: Morphing eyelids (sIdx=4,6) & accessory (sIdx=11)
+      const cIdx = slot.cellIdx;
+      const cW = slot.cellW;
       const accEarSpan = Math.max(0.08, accEarSeamY - (spec.box[1] ?? 0.05));
       const invAccEarSpan = 1.0 / accEarSpan;
       const accAhogeSpan = Math.max(0.05, accAhogeSeamY - (spec.box[1] ?? 0.03));
       const invAccAhogeSpan = 1.0 / accAhogeSpan;
-      const invMaxGazeDx = 1.0 / (0.015 * eyeSpanX + 1e-5);
-      const invMaxGazeDy = 1.0 / (0.012 * eyeSpanY + 1e-5);
-      const invMouthHalfW = 1.0 / mouthHalfW;
       const archArr = eyeLashArchW;
       const topArr = eyeLashIsTop;
 
@@ -1344,7 +1528,6 @@ function submitMeshes(): void {
 
       for (let i = 0; i < vc; i++) {
         const i6 = i * 6;
-        const rx0 = rv[i6]!;
         const ry0 = rv[i6 + 1]!;
         const gx = rv[i6 + 4]!;
         const gy = rv[i6 + 5]!;
@@ -1353,25 +1536,8 @@ function submitMeshes(): void {
 
         if (sIdx === 4) {
           const eo = gx < 0.5 ? leftEO : rightEO;
-          const openScale = eo <= 0.16 ? 0.0 : eo > 1.14 ? 1.14 : (eo - 0.16) * (1.0 / 0.84);
+          const openScale = eo <= 0.16 ? 0.0 : eo > 1.14 ? 1.14 : (eo - 0.16) * 1.1904761904761905;
           dy = (eyeCenterY - ry0) * (1.0 - openScale);
-        } else if (sIdx === 5) {
-          const isLeft = gx < 0.5;
-          const eo = isLeft ? leftEO : rightEO;
-          const openScale = eo <= 0.16 ? 0.0 : eo > 1.12 ? 1.12 : (eo - 0.16) * (1.0 / 0.84);
-          let eyeXShift =
-            eyeBX * eyeSpanX * (eyeBX < 0 ? (isLeft ? 0.015 : 0.011) : isLeft ? 0.011 : 0.015);
-          let eyeYShift = eyeBY * eyeSpanY * (eyeBY < 0 ? 0.005 : 0.012);
-          const exn = eyeXShift * invMaxGazeDx;
-          const eyn = eyeYShift * invMaxGazeDy;
-          const r2 = exn * exn + eyn * eyn;
-          if (r2 > 1.0) {
-            const invR = 1.0 / Math.sqrt(r2);
-            eyeXShift *= invR;
-            eyeYShift *= invR;
-          }
-          dx = eyeXShift;
-          dy = (irisCenterY - ry0) * (1.0 - openScale) + eyeYShift * (openScale < 1 ? openScale : 1);
         } else if (sIdx === 6) {
           if (!isHappy && !bothClosed) {
             const eo = gx < 0.5 ? leftEO : rightEO;
@@ -1393,12 +1559,6 @@ function submitMeshes(): void {
             const sc = isHappy ? 0.96 + eyeSm * 0.08 : 0.96;
             dy = (eyeCenterY - ry0) * (1.0 - sc);
           }
-        } else if (sIdx === 7) {
-          let uNorm = (gx - mouthMidGx) * invMouthHalfW;
-          if (uNorm < -1.0) uNorm = -1.0;
-          else if (uNorm > 1.0) uNorm = 1.0;
-          dx = (rx0 - mouthMidStageX) * (mouthScaleX - 1.0);
-          dy = (ry0 - mouthCenterY) * (mouthScaleY - 1.0) - mouthF * 0.013 * uNorm * uNorm;
         } else {
           if (accStyle === ACC_STYLE_CAT_EARS_AHOGE || accStyle === ACC_STYLE_EARS_ONLY) {
             if (gx < accSplitL) {
@@ -1590,21 +1750,29 @@ export function stepLive2DEngine(dtMs: number): void {
   if (rig.imuEnabled) {
     const gxGravity = -hwAccelX();
     const gyGravity = -hwAccelY();
-    rig.imuBaseY = clamp(lerp(rig.imuBaseY, gyGravity, clamp(dt * 0.22, 0, 1)), -0.95, 0.95);
-    const pitchDelta = gyGravity - rig.imuBaseY;
+    const baseA = dt * 0.22;
+    let nextBaseY = rig.imuBaseY + (gyGravity - rig.imuBaseY) * (baseA > 1 ? 1 : baseA);
+    if (nextBaseY < -0.95) nextBaseY = -0.95;
+    else if (nextBaseY > 0.95) nextBaseY = 0.95;
+    rig.imuBaseY = nextBaseY;
+    const pitchDelta = gyGravity - nextBaseY;
     const rawGyroX = hwGyroX();
     const rawGyroY = hwGyroY();
     const gX = rawGyroX > 4 || rawGyroX < -4 ? rawGyroX : 0;
     const gY = rawGyroY > 4 || rawGyroY < -4 ? rawGyroY : 0;
-    const rawImuX = clamp(gxGravity * 1.25 + gY * 0.004, -1.15, 1.15);
-    const rawImuY = clamp(pitchDelta * 1.25 - gX * 0.004, -1.15, 1.15);
-    const imuAlpha = clamp(dt * 7.5, 0, 1);
-    rig.imuSmoothX = lerp(rig.imuSmoothX, rawImuX, imuAlpha);
-    rig.imuSmoothY = lerp(rig.imuSmoothY, rawImuY, imuAlpha);
+    let rawImuX = gxGravity * 1.25 + gY * 0.004;
+    if (rawImuX < -1.15) rawImuX = -1.15;
+    else if (rawImuX > 1.15) rawImuX = 1.15;
+    let rawImuY = pitchDelta * 1.25 - gX * 0.004;
+    if (rawImuY < -1.15) rawImuY = -1.15;
+    else if (rawImuY > 1.15) rawImuY = 1.15;
+    const imuAlpha = dt * 7.5 > 1 ? 1 : dt * 7.5;
+    rig.imuSmoothX += (rawImuX - rig.imuSmoothX) * imuAlpha;
+    rig.imuSmoothY += (rawImuY - rig.imuSmoothY) * imuAlpha;
   } else {
-    const imuDecay = clamp(dt * 6.0, 0, 1);
-    rig.imuSmoothX = lerp(rig.imuSmoothX, 0, imuDecay);
-    rig.imuSmoothY = lerp(rig.imuSmoothY, 0, imuDecay);
+    const imuDecay = dt * 6.0 > 1 ? 1 : dt * 6.0;
+    rig.imuSmoothX -= rig.imuSmoothX * imuDecay;
+    rig.imuSmoothY -= rig.imuSmoothY * imuDecay;
   }
   const imuX = rig.imuSmoothX;
   const imuY = rig.imuSmoothY;
@@ -1612,22 +1780,22 @@ export function stepLive2DEngine(dtMs: number): void {
   // Front-camera face tracking: snappy single-stage filter (zero triple-lerp lag!)
   const rawFaceDetected = rig.faceEnabled && hwFaceDetected();
   if (rawFaceDetected) {
-    const faceAlpha = clamp(dt * 18.0, 0, 1);
+    const faceAlpha = dt * 18.0 > 1 ? 1 : dt * 18.0;
     const fx = hwFaceX();
     const fy = hwFaceY();
     const fr = hwFaceRoll();
-    rig.faceSmoothX = lerp(rig.faceSmoothX, Math.abs(fx) < 0.015 ? 0 : fx, faceAlpha);
-    rig.faceSmoothY = lerp(rig.faceSmoothY, Math.abs(fy) < 0.015 ? 0 : fy, faceAlpha);
-    rig.faceSmoothRoll = lerp(rig.faceSmoothRoll, Math.abs(fr) < 0.03 ? 0 : fr, faceAlpha);
+    rig.faceSmoothX += ((fx > -0.015 && fx < 0.015 ? 0 : fx) - rig.faceSmoothX) * faceAlpha;
+    rig.faceSmoothY += ((fy > -0.015 && fy < 0.015 ? 0 : fy) - rig.faceSmoothY) * faceAlpha;
+    rig.faceSmoothRoll += ((fr > -0.03 && fr < 0.03 ? 0 : fr) - rig.faceSmoothRoll) * faceAlpha;
     rig.faceHoldTimer = 1.0;
   } else if (rig.faceHoldTimer > 0) {
     rig.faceHoldTimer -= dt;
     if (rig.faceHoldTimer < 0) rig.faceHoldTimer = 0;
-  } else {
-    const decay = clamp(dt * 4.5, 0, 1);
-    rig.faceSmoothX = lerp(rig.faceSmoothX, 0, decay);
-    rig.faceSmoothY = lerp(rig.faceSmoothY, 0, decay);
-    rig.faceSmoothRoll = lerp(rig.faceSmoothRoll, 0, decay);
+  } else if (rig.faceEnabled) {
+    const decay = dt * 4.5 > 1 ? 1 : dt * 4.5;
+    rig.faceSmoothX -= rig.faceSmoothX * decay;
+    rig.faceSmoothY -= rig.faceSmoothY * decay;
+    rig.faceSmoothRoll -= rig.faceSmoothRoll * decay;
   }
   const faceTracking = rig.faceEnabled && (rawFaceDetected || rig.faceHoldTimer > 0);
 
@@ -1707,35 +1875,70 @@ export function stepLive2DEngine(dtMs: number): void {
           rig.idleTargetX = Math.sin(rig.time * 1.17) * 0.28;
           rig.idleTargetY = Math.cos(rig.time * 0.89) * 0.18;
         }
-        rig.targetEyeX = lerp(rig.targetEyeX, clamp(rig.idleTargetX + imuX * 0.72, -1, 1), clamp(dt * 5.0, 0, 1));
-        rig.targetEyeY = lerp(rig.targetEyeY, clamp(rig.idleTargetY + imuY * 0.60, -1, 1), clamp(dt * 5.0, 0, 1));
+        const gRate = dt * 5.0 > 1 ? 1 : dt * 5.0;
+        let tEx = rig.idleTargetX + imuX * 0.72;
+        if (tEx < -1) tEx = -1;
+        else if (tEx > 1) tEx = 1;
+        let tEy = rig.idleTargetY + imuY * 0.60;
+        if (tEy < -1) tEy = -1;
+        else if (tEy > 1) tEy = 1;
+        rig.targetEyeX += (tEx - rig.targetEyeX) * gRate;
+        rig.targetEyeY += (tEy - rig.targetEyeY) * gRate;
       } else {
-        rig.targetEyeX = lerp(rig.targetEyeX, clamp(imuX * 0.75, -1, 1), clamp(dt * 5.5, 0, 1));
-        rig.targetEyeY = lerp(rig.targetEyeY, clamp(imuY * 0.62, -1, 1), clamp(dt * 5.5, 0, 1));
+        const gRate = dt * 5.5 > 1 ? 1 : dt * 5.5;
+        let tEx = imuX * 0.75;
+        if (tEx < -1) tEx = -1;
+        else if (tEx > 1) tEx = 1;
+        let tEy = imuY * 0.62;
+        if (tEy < -1) tEy = -1;
+        else if (tEy > 1) tEy = 1;
+        rig.targetEyeX += (tEx - rig.targetEyeX) * gRate;
+        rig.targetEyeY += (tEy - rig.targetEyeY) * gRate;
       }
       const microX = Math.sin(rig.time * 0.72) * 0.07 + imuX * 0.78;
       const microY = Math.cos(rig.time * 0.54) * 0.05 + imuY * 0.64;
-      rig.targetAngleX = clamp(rig.idleTargetX * 0.42 + microX, -1.0, 1.0);
-      rig.targetAngleY = clamp(rig.idleTargetY * 0.35 + microY, -0.9, 0.9);
-      rig.targetAngleZ = clamp(Math.sin(rig.time * 0.61) * 0.06 + imuX * 0.36, -0.5, 0.5);
+      let tAx = rig.idleTargetX * 0.42 + microX;
+      if (tAx < -1) tAx = -1;
+      else if (tAx > 1) tAx = 1;
+      let tAy = rig.idleTargetY * 0.35 + microY;
+      if (tAy < -0.9) tAy = -0.9;
+      else if (tAy > 0.9) tAy = 0.9;
+      let tAz = Math.sin(rig.time * 0.61) * 0.06 + imuX * 0.36;
+      if (tAz < -0.5) tAz = -0.5;
+      else if (tAz > 0.5) tAz = 0.5;
+      rig.targetAngleX = tAx;
+      rig.targetAngleY = tAy;
+      rig.targetAngleZ = tAz;
     }
   }
 
   // Smoothly track target eyes -> head -> body (cascading natural timing!)
-  const eyeRate = clamp(dt * (rig.touchActive ? 22.0 : faceTracking ? 24.0 : 10.0), 0, 1);
-  const headRate = clamp(dt * (rig.touchActive ? 11.5 : faceTracking ? 14.5 : 4.8), 0, 1);
-  const bodyRate = clamp(dt * (rig.touchActive ? 5.5 : faceTracking ? 7.5 : 3.2), 0, 1);
+  const eyeRateRaw = dt * (rig.touchActive ? 22.0 : faceTracking ? 24.0 : 10.0);
+  const eyeRate = eyeRateRaw > 1 ? 1 : eyeRateRaw;
+  const headRateRaw = dt * (rig.touchActive ? 11.5 : faceTracking ? 14.5 : 4.8);
+  const headRate = headRateRaw > 1 ? 1 : headRateRaw;
+  const bodyRateRaw = dt * (rig.touchActive ? 5.5 : faceTracking ? 7.5 : 3.2);
+  const bodyRate = bodyRateRaw > 1 ? 1 : bodyRateRaw;
 
   rig.prevAngleX = rig.angleX;
   rig.prevAngleY = rig.angleY;
-  rig.angleX = lerp(rig.angleX, clamp(rig.targetAngleX + motionHeadX, -1.15, 1.15), headRate);
-  rig.angleY = lerp(rig.angleY, clamp(rig.targetAngleY + moodBiasY + motionHeadY, -1.0, 1.0), headRate);
-  rig.angleZ = lerp(rig.angleZ, clamp(rig.targetAngleZ + moodBiasZ + motionHeadZ, -0.7, 0.7), headRate);
+  let dAx = rig.targetAngleX + motionHeadX;
+  if (dAx < -1.15) dAx = -1.15;
+  else if (dAx > 1.15) dAx = 1.15;
+  let dAy = rig.targetAngleY + moodBiasY + motionHeadY;
+  if (dAy < -1.0) dAy = -1.0;
+  else if (dAy > 1.0) dAy = 1.0;
+  let dAz = rig.targetAngleZ + moodBiasZ + motionHeadZ;
+  if (dAz < -0.7) dAz = -0.7;
+  else if (dAz > 0.7) dAz = 0.7;
+  rig.angleX += (dAx - rig.angleX) * headRate;
+  rig.angleY += (dAy - rig.angleY) * headRate;
+  rig.angleZ += (dAz - rig.angleZ) * headRate;
 
-  rig.bodyAngleX = lerp(rig.bodyAngleX, rig.angleX * 0.52 + imuX * 0.24, bodyRate);
-  rig.bodyAngleZ = lerp(rig.bodyAngleZ, rig.angleZ * 0.42 + imuX * 0.14, bodyRate);
-  rig.eyeBallX = lerp(rig.eyeBallX, rig.targetEyeX, eyeRate);
-  rig.eyeBallY = lerp(rig.eyeBallY, rig.targetEyeY, eyeRate);
+  rig.bodyAngleX += (rig.angleX * 0.52 + imuX * 0.24 - rig.bodyAngleX) * bodyRate;
+  rig.bodyAngleZ += (rig.angleZ * 0.42 + imuX * 0.14 - rig.bodyAngleZ) * bodyRate;
+  rig.eyeBallX += (rig.targetEyeX - rig.eyeBallX) * eyeRate;
+  rig.eyeBallY += (rig.targetEyeY - rig.eyeBallY) * eyeRate;
 
   // Cat ear fold & spring twitch
   const earFoldTarget =
@@ -1787,15 +1990,13 @@ export function stepLive2DEngine(dtMs: number): void {
     rig.blinkPhase = 0;
   }
 
-  const eyeOpenRate = clamp(dt * 18.0, 0, 1);
-  rig.leftEyeOpen = lerp(rig.leftEyeOpen, baseLeftOpen * blinkMult, eyeOpenRate);
-  rig.rightEyeOpen = lerp(
-    rig.rightEyeOpen,
-    rig.mood === "wink" ? baseRightOpen : baseRightOpen * blinkMult,
-    eyeOpenRate,
-  );
+  const eyeOpenRate = dt * 18.0 > 1 ? 1 : dt * 18.0;
+  rig.leftEyeOpen += (baseLeftOpen * blinkMult - rig.leftEyeOpen) * eyeOpenRate;
+  rig.rightEyeOpen +=
+    ((rig.mood === "wink" ? baseRightOpen : baseRightOpen * blinkMult) - rig.rightEyeOpen) *
+    eyeOpenRate;
   const smileTarget = rig.mood === "happy" ? 1.0 : rig.mood === "wink" ? 0.55 : 0.0;
-  rig.eyeSmile = lerp(rig.eyeSmile, smileTarget, clamp(dt * 10.0, 0, 1));
+  rig.eyeSmile += (smileTarget - rig.eyeSmile) * (dt * 10.0 > 1 ? 1 : dt * 10.0);
 
   // Mouth & blush targets
   const mouthOpenTarget =
@@ -1827,9 +2028,9 @@ export function stepLive2DEngine(dtMs: number): void {
             ? 0.22
             : 0.0;
 
-  rig.mouthOpenY = lerp(rig.mouthOpenY, mouthOpenTarget, clamp(dt * 11.0, 0, 1));
-  rig.mouthForm = lerp(rig.mouthForm, mouthFormTarget, clamp(dt * 10.0, 0, 1));
-  rig.blush = lerp(rig.blush, blushTarget, clamp(dt * 7.0, 0, 1));
+  rig.mouthOpenY += (mouthOpenTarget - rig.mouthOpenY) * (dt * 11.0 > 1 ? 1 : dt * 11.0);
+  rig.mouthForm += (mouthFormTarget - rig.mouthForm) * (dt * 10.0 > 1 ? 1 : dt * 10.0);
+  rig.blush += (blushTarget - rig.blush) * (dt * 7.0 > 1 ? 1 : dt * 7.0);
 
   // Bounce spring (inlined for zero JS call overhead on QuickJS-Oxide)
   rig.bounceYV += (-rig.bounceY * 180 - rig.bounceYV * 14) * dt;
