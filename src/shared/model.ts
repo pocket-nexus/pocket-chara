@@ -22,11 +22,14 @@ import {
   live2DQuickTap,
   live2DTouchEnd,
   live2DTouchMove,
+  live2DTouchMoveScreen,
   live2DTouchStart,
+  live2DTouchStartScreen,
   setLive2DDrawerOpen,
   setLive2DExplode,
   setLive2DMood,
   setLive2DOptions,
+  setLive2DTab5PanelOpen,
   stepLive2DEngine,
   triggerLive2DMotion,
   type Live2DMood,
@@ -64,6 +67,7 @@ export interface Live2DAppModel {
   autoGaze: boolean;
   physicsLevel: number; // 0 = Soft, 1 = Balanced, 2 = Bouncy
   drawerOpen: boolean;
+  panelCollapsed: boolean;
   hour: number;
   minute: number;
   batteryPct: number;
@@ -76,6 +80,7 @@ export function createInitialModel(device: DeviceKind): Live2DAppModel {
     configureLive2DStage(428, 19, 42);
   } else {
     configureLive2DStage(360, 0, 8);
+    setLive2DTab5PanelOpen(true);
   }
   return {
     device,
@@ -92,6 +97,7 @@ export function createInitialModel(device: DeviceKind): Live2DAppModel {
     autoGaze: true,
     physicsLevel: 1,
     drawerOpen: false,
+    panelCollapsed: false,
     hour: 10,
     minute: 30,
     batteryPct: 92,
@@ -221,6 +227,11 @@ export const toggleDrawer = tx((m: Live2DAppModel) => {
   setLive2DDrawerOpen(m.drawerOpen);
 });
 
+export const toggleTab5Panel = tx((m: Live2DAppModel) => {
+  m.panelCollapsed = !m.panelCollapsed;
+  setLive2DTab5PanelOpen(!m.panelCollapsed);
+});
+
 export const playMotion = tx((m: Live2DAppModel, motion: Live2DMotion) => {
   if (m.device === "stopwatch" && m.drawerOpen) {
     m.drawerOpen = false;
@@ -239,6 +250,14 @@ export function stageTouchStart(localX: number, localY: number): void {
 
 export function stageTouchMove(localX: number, localY: number): void {
   live2DTouchMove(+localX, +localY);
+}
+
+export function stageTouchStartScreen(screenX: number, screenY: number): void {
+  live2DTouchStartScreen(+screenX, +screenY);
+}
+
+export function stageTouchMoveScreen(screenX: number, screenY: number): void {
+  live2DTouchMoveScreen(+screenX, +screenY);
 }
 
 export function stageTouchEnd(): void {

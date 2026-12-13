@@ -415,4 +415,84 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
       delete (globalThis as { m5?: unknown }).m5;
     }
   });
+
+  test("Tab5 collapsible menu toggles cleanly, centers stage without losing mesh nodes, and updates pointer bounds", () => {
+    const meshNodeIds = new Set<number>();
+    const textures = Object.fromEntries(
+      MIKA_MESH_ORDER.map((k, i) => [MIKA_ART_MESHES[k].texture, i]),
+    );
+    const app = mountTest(tab5App, { viewport: { w: 640, h: 360 }, tickHz: 60, textures });
+    globalThis.ui.setMesh = (id, _tex, data) => {
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      if (bytes.byteLength > 0) meshNodeIds.add(id);
+    };
+    setLive2DOptions({ imuEnabled: false, autoGaze: false });
+
+    const hw: Record<string, number> = {
+      pointerDown: 0,
+      pointerX: 0,
+      pointerY: 0,
+    };
+    (globalThis as { m5?: unknown }).m5 = {
+      sync(setNum?: (name: string, val: number) => void) {
+        if (!setNum) return;
+        for (const k of Object.keys(hw)) setNum(k, hw[k]!);
+      },
+      request() {},
+    };
+
+    try {
+      app.tick(3);
+      const initialIds = [...meshNodeIds].sort((a, b) => a - b);
+      expect(initialIds.length).toBe(11);
+      expect(getLive2DStateSnapshot().tab5PanelOpen).toBe(true);
+      expect(getLive2DStateSnapshot().stageOffsetX).toBe(0);
+
+      // While panel is open, raw touch inside right panel (x=500) must NOT move gaze
+      hw.pointerDown = 1;
+      hw.pointerX = 500;
+      hw.pointerY = 180;
+      app.tick(15);
+      expect(Math.abs(getLive2DStateSnapshot().eyeBallX)).toBeLessThan(0.05);
+      hw.pointerDown = 0;
+      app.tick(2);
+
+      // Collapse menu via Hide button
+      app.press("tab5-panel-hide");
+      app.tick(2);
+      expect(getLive2DStateSnapshot().tab5PanelOpen).toBe(false);
+      expect(getLive2DStateSnapshot().stageOffsetX).toBe(140);
+
+      // ArtMesh nodes stay mounted with identical node IDs after collapsing
+      meshNodeIds.clear();
+      app.tick(2);
+      expect([...meshNodeIds].sort((a, b) => a - b)).toEqual(initialIds);
+
+      // Touching the top-right floating Menu pill (x=590, y=30) must NOT yank gaze
+      hw.pointerDown = 1;
+      hw.pointerX = 590;
+      hw.pointerY = 30;
+      app.tick(15);
+      expect(Math.abs(getLive2DStateSnapshot().eyeBallX)).toBeLessThan(0.05);
+      hw.pointerDown = 0;
+      app.tick(2);
+
+      // Now dragging on the newly exposed right side (x=500, y=180) drives gaze right!
+      hw.pointerDown = 1;
+      hw.pointerX = 500;
+      hw.pointerY = 180;
+      app.tick(20);
+      expect(getLive2DStateSnapshot().eyeBallX).toBeGreaterThan(0.5);
+      hw.pointerDown = 0;
+      app.tick(2);
+
+      // Reopen menu via floating Menu pill
+      app.press("tab5-panel-show");
+      app.tick(2);
+      expect(getLive2DStateSnapshot().tab5PanelOpen).toBe(true);
+      expect(getLive2DStateSnapshot().stageOffsetX).toBe(0);
+    } finally {
+      delete (globalThis as { m5?: unknown }).m5;
+    }
+  });
 });

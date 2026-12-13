@@ -459,6 +459,7 @@ const rig = {
   stageOffsetX: 19,
   stageOffsetY: 42,
   drawerOpen: false,
+  tab5PanelOpen: true,
   time: 0,
   mood: "calm" as Live2DMood,
   imuEnabled: true,
@@ -673,6 +674,15 @@ export function setLive2DDrawerOpen(open: boolean): void {
   }
 }
 
+export function setLive2DTab5PanelOpen(open: boolean): void {
+  rig.tab5PanelOpen = open;
+  if (rig.stagePx === 360) {
+    rig.stageOffsetX = open ? 0 : 140;
+  }
+  rig.touchActive = false;
+  hwPointerBlocked = true;
+}
+
 export function resetLive2DEngine(): void {
   rig.time = 0;
   rig.mood = "calm";
@@ -709,6 +719,7 @@ export function resetLive2DEngine(): void {
   rig.touchNormX = 0;
   rig.touchNormY = 0;
   rig.drawerOpen = false;
+  rig.tab5PanelOpen = true;
   rig.imuSmoothX = 0;
   rig.imuSmoothY = 0;
   rig.imuBaseY = 0;
@@ -860,6 +871,14 @@ export function live2DTouchMove(localX: number, localY: number): void {
     return;
   }
   updateTouchAim(localX, localY);
+}
+
+export function live2DTouchStartScreen(screenX: number, screenY: number): void {
+  live2DTouchStart(screenX - rig.stageOffsetX, screenY - rig.stageOffsetY);
+}
+
+export function live2DTouchMoveScreen(screenX: number, screenY: number): void {
+  live2DTouchMove(screenX - rig.stageOffsetX, screenY - rig.stageOffsetY);
 }
 
 export function live2DTouchEnd(): void {
@@ -1585,11 +1604,12 @@ export function stepLive2DEngine(dtMs: number): void {
       const px = hwPointerX();
       const py = hwPointerY();
       if (!prevHwPointerDown) {
-        // Ignore touches starting inside the top status pill, drawer, or Tab5 right Studio panel
+        // Ignore touches starting inside the top status pill, drawer, Tab5 right Studio panel, or collapsed Menu pill
         const outsideStage =
           rig.drawerOpen ||
           (rig.stagePx === 428 && py < 68 && px > 125 && px < 341) ||
-          (rig.stagePx === 360 && px > 360);
+          (rig.stagePx === 360 &&
+            (rig.tab5PanelOpen ? px > 360 : px > 540 && py < 56));
         hwPointerBlocked = outsideStage;
       }
       if (!hwPointerBlocked) {
@@ -1880,6 +1900,8 @@ export function getLive2DStateSnapshot() {
     hairL2: rig.hairL2,
     hairB2: rig.hairB2,
     explode: rig.explode,
+    stageOffsetX: rig.stageOffsetX,
+    tab5PanelOpen: rig.tab5PanelOpen,
     headBaseBytes: slots[2]!.bytes,
     eyeLashBytes: slots[6]!.bytes,
     hairLeftBytes: slots[8]!.bytes,

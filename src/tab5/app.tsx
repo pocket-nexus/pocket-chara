@@ -14,19 +14,18 @@ import {
   cycleMood,
   cyclePhysics,
   cycleTheme,
-  pad2,
   playMotion,
   selectMood,
   stageQuickTap,
   stageTouchEnd,
-  stageTouchMove,
-  stageTouchStart,
+  stageTouchMoveScreen,
+  stageTouchStartScreen,
   stepAppFrame,
   switchCharacter,
   syncClockBattery,
-  toggleCharUploadAp,
   toggleExplode,
   toggleImu,
+  toggleTab5Panel,
   type Live2DAppModel,
 } from "../shared/model";
 
@@ -44,88 +43,90 @@ function subscriptions(m: Focus<Live2DAppModel>, sub: Sub) {
 function Tab5Live2DView(m: Focus<Live2DAppModel>) {
   const stageBg =
     m.theme === "sakura"
-      ? "w-[360px] h-[360px] bg-[#1F1325] overflow-hidden"
+      ? "absolute left-0 top-0 h-[360px] bg-[#1F1325] overflow-hidden"
       : m.theme === "ocean"
-        ? "w-[360px] h-[360px] bg-[#0B1726] overflow-hidden"
-        : "w-[360px] h-[360px] bg-[#0B0D18] overflow-hidden";
+        ? "absolute left-0 top-0 h-[360px] bg-[#0B1726] overflow-hidden"
+        : "absolute left-0 top-0 h-[360px] bg-[#0B0D18] overflow-hidden";
+  const stageWidth = m.panelCollapsed ? 640 : 360;
+  const stageOffsetX = m.panelCollapsed ? 140 : 0;
 
-  const timeLabel = `${pad2(m.hour)}:${pad2(m.minute)}`;
   const physLabel = m.physicsLevel === 0 ? "Soft" : m.physicsLevel === 2 ? "Bouncy" : "Balanced";
   const themeLabel = m.theme === "sakura" ? "Sakura" : m.theme === "ocean" ? "Ocean" : "Midnight";
   const charMeta =
     m.charCount > 1 ? `Character ${m.charIndex + 1} / ${m.charCount}` : "Live2D Rig Viewer";
-  const apSsidText = m.charApSsid ? m.charApSsid : "M5Tab5-Live2D";
-  const apUrlText = m.charApUrl ? m.charApUrl : "http://192.168.4.1";
 
   return (
     <View
-      class="w-[640px] h-[360px] bg-[#0C0F1D] flex flex-row overflow-hidden"
+      class="w-[640px] h-[360px] bg-[#0B0D18] relative overflow-hidden"
       debugName="tab5-live2d-root"
     >
-      {/* Left 360x360 Interactive Finger-Follow Live2D ArtMesh Stage */}
+      {/* Interactive Finger-Follow Live2D ArtMesh Stage (centers at x=140 when menu collapses) */}
       <View
         class={stageBg}
+        style={{ width: stageWidth }}
         debugName="tab5-stage-pane"
         onPress={() => stageQuickTap(m)}
-        onPanStart={(e: GestureEvent) => stageTouchStart(e.x, e.y - 8)}
-        onPanMove={(e: GestureEvent) => stageTouchMove(e.x, e.y - 8)}
+        onPanStart={(e: GestureEvent) => stageTouchStartScreen(e.x, e.y)}
+        onPanMove={(e: GestureEvent) => stageTouchMoveScreen(e.x, e.y)}
         onPanEnd={() => stageTouchEnd()}
       >
-        <Live2DStage m={m} stageSize={360} offsetLeft={0} offsetTop={8} />
+        <Live2DStage
+          m={m}
+          stageSize={360}
+          offsetLeft={stageOffsetX}
+          offsetTop={8}
+        />
       </View>
 
-      {/* Right 280x360 Live2D Viewer Panel */}
-      <View
-        class="w-[280px] h-[360px] bg-[#12162A] flex flex-col justify-between p-4"
-        debugName="tab5-studio-panel"
-      >
-        {/* Header + Character Switcher */}
-        <View class="w-[248px] h-[36px] flex flex-row items-center justify-between">
-          <View class="flex flex-col">
-            <Text class="text-base font-bold text-white">{m.charName}</Text>
-            <Text class="text-xs text-[#94A1C8]">{charMeta}</Text>
-          </View>
-          <View class="flex flex-row items-center gap-1.5">
-            <View
-              class="w-[26px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
-              debugName="tab5-char-prev"
-              onPress={() => switchCharacter(m, -1)}
-            >
-              <Text class="text-xs font-bold text-[#DCE4FF]">&lt;</Text>
-            </View>
-            <View
-              class="w-[26px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
-              debugName="tab5-char-next"
-              onPress={() => switchCharacter(m, 1)}
-            >
-              <Text class="text-xs font-bold text-[#DCE4FF]">&gt;</Text>
-            </View>
-            <View
-              class={
-                m.charApActive
-                  ? "w-[54px] h-[26px] rounded-[8px] bg-[#2D7A5E] flex items-center justify-center"
-                  : "w-[54px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
-              }
-              debugName="tab5-char-ap"
-              onPress={() => toggleCharUploadAp(m)}
-            >
-              <Text class="text-xs font-bold text-white">
-                {m.charApActive ? "AP" : "Load"}
-              </Text>
-            </View>
-          </View>
+      {/* Floating reopen button when menu is collapsed */}
+      <Show when={m.panelCollapsed}>
+        <View
+          class="absolute right-[14px] top-[14px] w-[72px] h-[32px] rounded-[16px] bg-[#12162AE6] border border-[#FFFFFF28] flex items-center justify-center"
+          debugName="tab5-panel-show"
+          onPress={() => toggleTab5Panel(m)}
+        >
+          <Text class="text-xs font-bold text-[#E6ECFF]">Menu</Text>
         </View>
+      </Show>
 
-        <Show when={m.charApActive}>
-          <View
-            class="w-[248px] h-[36px] rounded-[9px] bg-[#16273A] border border-[#3B79A8] flex flex-col justify-center px-2.5"
-            debugName="tab5-ap-banner"
-          >
-            <Text class="text-xs font-bold text-white">{`${apSsidText} · ${apUrlText}`}</Text>
+      {/* Collapsible Right 280x360 Live2D Viewer Panel */}
+      <Show when={!m.panelCollapsed}>
+        <View
+          class="absolute right-0 top-0 w-[280px] h-[360px] bg-[#12162A] flex flex-col justify-between p-4"
+          debugName="tab5-studio-panel"
+        >
+          {/* Header + Character Switcher + Hide Toggle */}
+          <View class="w-[248px] h-[36px] flex flex-row items-center justify-between">
+            <View class="flex flex-col">
+              <Text class="text-base font-bold text-white">{m.charName}</Text>
+              <Text class="text-xs text-[#94A1C8]">{charMeta}</Text>
+            </View>
+            <View class="flex flex-row items-center gap-1.5">
+              <View
+                class="w-[26px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
+                debugName="tab5-char-prev"
+                onPress={() => switchCharacter(m, -1)}
+              >
+                <Text class="text-xs font-bold text-[#DCE4FF]">&lt;</Text>
+              </View>
+              <View
+                class="w-[26px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
+                debugName="tab5-char-next"
+                onPress={() => switchCharacter(m, 1)}
+              >
+                <Text class="text-xs font-bold text-[#DCE4FF]">&gt;</Text>
+              </View>
+              <View
+                class="w-[48px] h-[26px] rounded-[8px] bg-[#1C223D] flex items-center justify-center"
+                debugName="tab5-panel-hide"
+                onPress={() => toggleTab5Panel(m)}
+              >
+                <Text class="text-xs font-bold text-[#DCE4FF]">Hide</Text>
+              </View>
+            </View>
           </View>
-        </Show>
 
-        {/* 6 Expressions (3x2 Grid) */}
+          {/* 6 Expressions (3x2 Grid) */}
         <View class="w-[248px] flex flex-col gap-1.5">
           <Text class="text-xs font-bold text-[#B8C4E6]">Expression</Text>
           <View class="w-[248px] h-[32px] flex flex-row justify-between">
@@ -284,11 +285,12 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
           </View>
         </View>
 
-        {/* Subtle interaction guide */}
-        <View class="w-[248px] h-[18px] flex flex-row items-center">
-          <Text class="text-xs text-[#8D9AC2]">Drag stage to guide gaze & head</Text>
+          {/* Subtle interaction guide */}
+          <View class="w-[248px] h-[18px] flex flex-row items-center">
+            <Text class="text-xs text-[#8D9AC2]">Drag stage to guide gaze & head</Text>
+          </View>
         </View>
-      </View>
+      </Show>
     </View>
   );
 }
