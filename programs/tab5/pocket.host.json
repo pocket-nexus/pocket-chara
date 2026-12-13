@@ -3,7 +3,7 @@
   "id": "m5stack-tab5-factory",
   "platform": "esp-idf",
   "form": "takeover",
-  "cadences": [30],
+  "cadences": [60],
   "display": {
     "logicalViewports": [[640, 360]],
     "presentations": ["native"],

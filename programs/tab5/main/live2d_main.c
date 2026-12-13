@@ -6,6 +6,7 @@
 #include "esp_heap_caps.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "live2d_chars_tab5.h"
@@ -16,10 +17,13 @@
 #include <assert.h>
 #include <inttypes.h>
 #include <string.h>
+#include <time.h>
 
 static const char *TAG = "tab5_live2d";
 
-#define TAB5_STRIP_BYTES (64U * 1024U)
+/* 88 KiB -> 32 rows per strip -> exact 16+16 50/50 split across dual PPA lanes! */
+#define TAB5_STRIP_BYTES (88U * 1024U)
+#define TAB5_PPA_MASK_BYTES (32U * 1024U)
 #define TAB5_COPY_BACKLOG 12U
 #define TAB5_GUEST_HEAP (24U * 1024U * 1024U)
 #define TAB5_TASK_STACK (192U * 1024U)
@@ -101,8 +105,46 @@ static bool handle_face_request(const m5_pocket_request *request) {
   return true;
 }
 
+static int64_t s_next_imu_us = 0;
+static int64_t s_next_slow_us = 0;
+
+/* Lean per-frame sensor publisher: only IMU (30 Hz) + clock/battery (0.5 Hz),
+ * avoiding factory services.c per-frame localtime_r & expander/I2C churn. */
+static void publish_live2d_sensors(void) {
+  const int64_t now = esp_timer_get_time();
+  if (now >= s_next_imu_us) {
+    s_next_imu_us = now + 33000;
+    m5_tab5_imu_reading_t imu;
+    if (m5_tab5_imu_read(&imu) == ESP_OK) {
+      m5_pocket_bridge_set_number("accelX", imu.accel_x);
+      m5_pocket_bridge_set_number("accelY", imu.accel_y);
+      m5_pocket_bridge_set_number("accelZ", imu.accel_z);
+      m5_pocket_bridge_set_number("gyroX", imu.gyro_x);
+      m5_pocket_bridge_set_number("gyroY", imu.gyro_y);
+      m5_pocket_bridge_set_number("gyroZ", imu.gyro_z);
+    }
+  }
+  if (now >= s_next_slow_us) {
+    s_next_slow_us = now + 2000000;
+    const time_t t = time(NULL);
+    struct tm local;
+    localtime_r(&t, &local);
+    m5_pocket_bridge_set_number("hour", local.tm_hour);
+    m5_pocket_bridge_set_number("minute", local.tm_min);
+    m5_tab5_power_reading_t power;
+    if (m5_tab5_power_monitor_read(&power) == ESP_OK) {
+      float pct = (power.bus_voltage - 3.3f) / (4.15f - 3.3f) * 100.0f;
+      if (pct < 0.0f) pct = 0.0f;
+      if (pct > 100.0f) pct = 100.0f;
+      m5_pocket_bridge_set_number("batteryLevel", (int)(pct + 0.5f));
+      m5_pocket_bridge_set_number("charging", power.current > 0.05f ? 1.0 : 0.0);
+    }
+  }
+}
+
 static void before_frame(void *context) {
-  tab5_services_publish(context);
+  (void)context;
+  publish_live2d_sensors();
   publish_face_bridge();
   if (s_app)
     live2d_chars_tab5_before_frame(s_app);
@@ -153,7 +195,7 @@ static void display_config(m5_pocket_display_config *display, uint32_t width,
   display->ppa_lanes = 2;
   display->ppa_helper_core = 1;
   display->ppa_row_alignment = quantum;
-  display->ppa_mask_budget = TAB5_STRIP_BYTES / 2U;
+  display->ppa_mask_budget = TAB5_PPA_MASK_BYTES;
   ESP_LOGI(TAG,
            "picture %" PRIu32 "x%" PRIu32 " turned, strips of %" PRIu32 " rows",
            width, height, strip_rows);

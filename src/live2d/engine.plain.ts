@@ -1626,17 +1626,17 @@ export function stepLive2DEngine(dtMs: number): void {
   const imuX = rig.imuSmoothX;
   const imuY = rig.imuSmoothY;
 
-  // Front-camera face tracking low-pass filter (8-10 Hz detections -> silky 60 Hz motion)
+  // Front-camera face tracking: snappy single-stage filter (zero triple-lerp lag!)
   const rawFaceDetected = rig.faceEnabled && hwFaceDetected();
   if (rawFaceDetected) {
-    const faceAlpha = clamp(dt * 9.0, 0, 1);
+    const faceAlpha = clamp(dt * 18.0, 0, 1);
     const fx = hwFaceX();
     const fy = hwFaceY();
     const fr = hwFaceRoll();
-    rig.faceSmoothX = lerp(rig.faceSmoothX, Math.abs(fx) < 0.03 ? 0 : fx, faceAlpha);
-    rig.faceSmoothY = lerp(rig.faceSmoothY, Math.abs(fy) < 0.03 ? 0 : fy, faceAlpha);
-    rig.faceSmoothRoll = lerp(rig.faceSmoothRoll, Math.abs(fr) < 0.04 ? 0 : fr, faceAlpha);
-    rig.faceHoldTimer = 0.75;
+    rig.faceSmoothX = lerp(rig.faceSmoothX, Math.abs(fx) < 0.015 ? 0 : fx, faceAlpha);
+    rig.faceSmoothY = lerp(rig.faceSmoothY, Math.abs(fy) < 0.015 ? 0 : fy, faceAlpha);
+    rig.faceSmoothRoll = lerp(rig.faceSmoothRoll, Math.abs(fr) < 0.03 ? 0 : fr, faceAlpha);
+    rig.faceHoldTimer = 1.0;
   } else if (rig.faceHoldTimer > 0) {
     rig.faceHoldTimer -= dt;
     if (rig.faceHoldTimer < 0) rig.faceHoldTimer = 0;
@@ -1700,21 +1700,21 @@ export function stepLive2DEngine(dtMs: number): void {
   // Hands-free target: front-camera face follow (priority) OR IMU tilt + gentle idle gaze
   if (!rig.touchActive && rig.touchHoldTimer <= 0) {
     if (faceTracking) {
-      // Soft-knee gain so natural desktop head motion produces expressive eye contact & head turn
-      const fxRaw = rig.faceSmoothX * 1.45;
-      const fyRaw = rig.faceSmoothY * 1.35;
-      const aimX = clamp(fxRaw / (1.0 + Math.abs(fxRaw) * 0.25), -1.0, 1.0);
-      const aimY = clamp(fyRaw / (1.0 + Math.abs(fyRaw) * 0.25), -1.0, 1.0);
-      const proxLift = hwFaceSize() > 0.42 ? -0.08 : 0.0;
-      const trackAlpha = clamp(dt * 10.0, 0, 1);
-      rig.targetEyeX = lerp(rig.targetEyeX, clamp(aimX * 1.12, -1.0, 1.0), trackAlpha);
-      rig.targetEyeY = lerp(rig.targetEyeY, clamp(aimY * 1.05 + proxLift, -1.0, 1.0), trackAlpha);
-      rig.targetAngleX = clamp(aimX * 0.96 + imuX * 0.22, -1.05, 1.05);
-      rig.targetAngleY = clamp(aimY * 0.85 + proxLift + imuY * 0.18, -0.9, 0.9);
+      // High desktop gain so modest head movement (+/-20% of wide webcam FOV) produces
+      // vivid, unmistakable eye-contact, head turn, coupled Z tilt, and torso/hair follow!
+      const fxRaw = rig.faceSmoothX * 2.65;
+      const fyRaw = rig.faceSmoothY * 2.40;
+      const aimX = clamp(fxRaw / (1.0 + Math.abs(fxRaw) * 0.18), -1.0, 1.0);
+      const aimY = clamp(fyRaw / (1.0 + Math.abs(fyRaw) * 0.18), -1.0, 1.0);
+      const proxLift = hwFaceSize() > 0.45 ? -0.10 : 0.0;
+      rig.targetEyeX = clamp(aimX * 1.25, -1.0, 1.0);
+      rig.targetEyeY = clamp(aimY * 1.15 + proxLift, -1.0, 1.0);
+      rig.targetAngleX = clamp(aimX * 1.12 + imuX * 0.15, -1.15, 1.15);
+      rig.targetAngleY = clamp(aimY * 0.96 + proxLift + imuY * 0.12, -0.95, 0.95);
       rig.targetAngleZ = clamp(
-        aimX * 0.26 + rig.faceSmoothRoll * 0.48 + imuX * 0.15,
-        -0.55,
-        0.55,
+        aimX * 0.44 + rig.faceSmoothRoll * 0.50 + imuX * 0.12,
+        -0.65,
+        0.65,
       );
     } else {
       if (rig.autoGaze) {
@@ -1739,10 +1739,9 @@ export function stepLive2DEngine(dtMs: number): void {
   }
 
   // Smoothly track target eyes -> head -> body (cascading natural timing!)
-  const activeLook = rig.touchActive || faceTracking;
-  const eyeRate = clamp(dt * (rig.touchActive ? 20.0 : faceTracking ? 15.0 : 10.0), 0, 1);
-  const headRate = clamp(dt * (rig.touchActive ? 10.5 : faceTracking ? 7.8 : 4.8), 0, 1);
-  const bodyRate = clamp(dt * (activeLook ? 4.8 : 3.2), 0, 1);
+  const eyeRate = clamp(dt * (rig.touchActive ? 22.0 : faceTracking ? 24.0 : 10.0), 0, 1);
+  const headRate = clamp(dt * (rig.touchActive ? 11.5 : faceTracking ? 14.5 : 4.8), 0, 1);
+  const bodyRate = clamp(dt * (rig.touchActive ? 5.5 : faceTracking ? 7.5 : 3.2), 0, 1);
 
   rig.prevAngleX = rig.angleX;
   rig.prevAngleY = rig.angleY;
