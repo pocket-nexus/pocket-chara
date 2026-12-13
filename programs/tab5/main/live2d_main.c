@@ -19,7 +19,7 @@
 
 static const char *TAG = "tab5_live2d";
 
-#define TAB5_STRIP_BYTES (100U * 1024U)
+#define TAB5_STRIP_BYTES (64U * 1024U)
 #define TAB5_COPY_BACKLOG 12U
 #define TAB5_GUEST_HEAP (24U * 1024U * 1024U)
 #define TAB5_TASK_STACK (192U * 1024U)
