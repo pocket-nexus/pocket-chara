@@ -12,7 +12,7 @@
     "linear": false
   },
   "images/pocketjs_blush.png": {
-    "psm": 3,
+    "psm": 2,
     "linear": false
   },
   "images/pocketjs_eye_sclera.png": {
@@ -20,7 +20,7 @@
     "linear": false
   },
   "images/pocketjs_eye_iris.png": {
-    "psm": 3,
+    "psm": 2,
     "linear": false
   },
   "images/pocketjs_eye_lash.png": {

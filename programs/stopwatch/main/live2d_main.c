@@ -7,6 +7,7 @@
  */
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "live2d_chars.h"
@@ -14,6 +15,7 @@
 #include "m5_stopwatch/bsp.h"
 #include "nvs_flash.h"
 #include "services.h"
+#include <time.h>
 
 static const char *TAG = "stopwatch_live2d";
 
@@ -79,9 +81,22 @@ static bool touch(void *context, float *x, float *y) {
   return down;
 }
 
+static int64_t s_next_clock_us = 0;
+
+/* Lean per-frame hook: IMU + battery are published by services.c sensors_task;
+ * only refresh wall-clock hour/minute at 0.5 Hz (avoiding factory per-frame
+ * uptimeMs/localtime_r/keyA/keyB bridge churn). */
 static void before_frame(void *context) {
   (void)context;
-  stopwatch_services_before_frame();
+  const int64_t now_us = esp_timer_get_time();
+  if (now_us >= s_next_clock_us) {
+    s_next_clock_us = now_us + 2000000LL;
+    const time_t now = time(NULL);
+    struct tm local;
+    localtime_r(&now, &local);
+    m5_pocket_bridge_set_number("hour", local.tm_hour);
+    m5_pocket_bridge_set_number("minute", local.tm_min);
+  }
   if (s_app)
     live2d_chars_before_frame(s_app);
 }

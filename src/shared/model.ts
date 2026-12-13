@@ -78,7 +78,7 @@ export function createInitialModel(device: DeviceKind): Live2DAppModel {
   bootLive2DTextures();
   const defaultFace = device === "tab5";
   if (device === "stopwatch") {
-    configureLive2DStage(428, 19, 42);
+    configureLive2DStage(368, 49, 64);
   } else {
     configureLive2DStage(360, 0, 8);
     setLive2DTab5PanelOpen(true);

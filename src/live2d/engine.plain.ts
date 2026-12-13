@@ -96,24 +96,24 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// Cubism-Style 5x5 Master Head Warp Deformer Lattice (25 control points)
+// Cubism-Style 3x3 Master Head Warp Deformer Lattice (9 control points)
 // ---------------------------------------------------------------------------
 // Domain dynamically adapts to each character's head ellipse AND full head/hair
-// bounding box so col=2 sits on `headCx`, row=2 sits on `headCy`, and no hair
-// or accessory vertex ever extrapolates outside [0..4].
-const LATTICE_N = 5;
+// bounding box so col=1 sits on `headCx`, row=1 sits on `headCy`, and no hair
+// or accessory vertex ever extrapolates outside [0..2].
+const LATTICE_N = 3;
 let latticeX0 = 0.06;
-let latticeStepX = 0.22;
+let latticeStepX = 0.44;
 let latticeInvX = 1.0 / latticeStepX;
 let latticeY0 = 0.02;
-let latticeStepY = 0.25;
+let latticeStepY = 0.50;
 let latticeInvY = 1.0 / latticeStepY;
 
-const LATTICE_UX = new Float32Array(25);
-const LATTICE_UY = new Float32Array(25);
-const LATTICE_Z0 = new Float32Array(25);
-const warpGridX = new Float32Array(25);
-const warpGridY = new Float32Array(25);
+const LATTICE_UX = new Float32Array(9);
+const LATTICE_UY = new Float32Array(9);
+const LATTICE_Z0 = new Float32Array(9);
+const warpGridX = new Float32Array(9);
+const warpGridY = new Float32Array(9);
 
 function rebuildLatticeForRig(cfg: CharacterRigConfig, pack?: CharacterPackSpec): void {
   const hcx = cfg.headCx;
@@ -142,10 +142,10 @@ function rebuildLatticeForRig(cfg: CharacterRigConfig, pack?: CharacterPackSpec)
   const halfSpanX = Math.max(hrx * 2.05, Math.max(hcx - minX, maxX - hcx) + 0.03);
   const halfSpanY = Math.max(hry * 2.05, Math.max(hcy - minY, maxY - hcy) + 0.03);
   latticeX0 = hcx - halfSpanX;
-  latticeStepX = halfSpanX * 0.5;
+  latticeStepX = halfSpanX;
   latticeInvX = 1.0 / latticeStepX;
   latticeY0 = hcy - halfSpanY;
-  latticeStepY = halfSpanY * 0.5;
+  latticeStepY = halfSpanY;
   latticeInvY = 1.0 / latticeStepY;
 
   for (let row = 0; row < LATTICE_N; row++) {
@@ -384,8 +384,8 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
 
     const fx = (rx - latticeX0) * latticeInvX;
     const fy = (ry - latticeY0) * latticeInvY;
-    const ix = fx < 0 ? 0 : fx >= 4 ? 3 : fx | 0;
-    const iy = fy < 0 ? 0 : fy >= 4 ? 3 : fy | 0;
+    const ix = fx < 0 ? 0 : fx >= 2 ? 1 : fx | 0;
+    const iy = fy < 0 ? 0 : fy >= 2 ? 1 : fy | 0;
     const tx = clamp(fx - ix, 0, 1);
     const ty = clamp(fy - iy, 0, 1);
     const omx = 1.0 - tx;
@@ -449,9 +449,9 @@ for (let i = 0; i < LAYER_COUNT; i++) {
 
 // Continuous Live2D parameters (Cubism-style continuous parameter rig)
 const rig = {
-  stagePx: 428,
-  stageOffsetX: 19,
-  stageOffsetY: 42,
+  stagePx: 368,
+  stageOffsetX: 49,
+  stageOffsetY: 64,
   drawerOpen: false,
   tab5PanelOpen: true,
   time: 0,
@@ -660,7 +660,7 @@ export function restoreDefaultLive2DCharacter(rosterMeta?: { index?: number; cou
 }
 
 export function configureLive2DStage(stagePx: number, offsetX = 19, offsetY = 42): void {
-  rig.stagePx = stagePx > 0 ? stagePx : 428;
+  rig.stagePx = stagePx > 0 ? stagePx : 368;
   rig.stageOffsetX = offsetX;
   rig.stageOffsetY = offsetY;
 }
@@ -838,7 +838,7 @@ export function setLive2DOptions(opts: {
  * Maps screen touch position relative to Mika's face center into smooth look targets.
  */
 function updateTouchAim(localX: number, localY: number): void {
-  const S = rig.stagePx > 0 ? rig.stagePx : 428;
+  const S = rig.stagePx > 0 ? rig.stagePx : 368;
   const nx = clamp(localX / S, 0, 1);
   const ny = clamp(localY / S, 0, 1);
 
@@ -906,25 +906,8 @@ export function live2DQuickTap(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Zero-Alloc Spring Solver & Deformer Submission
+// Zero-Alloc Deformer Submission
 // ---------------------------------------------------------------------------
-
-let sVal = 0;
-let sVel = 0;
-
-function stepSpringInPlace(
-  val: number,
-  vel: number,
-  target: number,
-  stiffness: number,
-  damping: number,
-  dt: number,
-): void {
-  const acc = (target - val) * stiffness - vel * damping;
-  const nv = vel + acc * dt;
-  sVal = val + nv * dt;
-  sVel = nv;
-}
 
 function resolvePackTextureSlot(slotIdx: number, fallbackName: string): number {
   if (activeExplicitTexHandles && slotIdx >= 0 && slotIdx < activeExplicitTexHandles.length) {
@@ -1089,7 +1072,7 @@ function submitMeshes(): void {
   const lUx = LATTICE_UX;
   const lUy = LATTICE_UY;
   const lZ0 = LATTICE_Z0;
-  for (let c = 0; c < 25; c++) {
+  for (let c = 0; c < 9; c++) {
     const ux = lUx[c]!;
     const uy = lUy[c]!;
     const z0 = lZ0[c]!;
@@ -1104,13 +1087,13 @@ function submitMeshes(): void {
     wgY[c] = (baseHeadY + (lx * sinZ + ly * cosZ)) * S;
   }
 
-  // Head-center 2x2 Jacobian (screen-px per stage-unit) for zero-lookup local morphs
+  // Head-center 2x2 Jacobian at c=4 (col=1, row=1) in screen-px per stage-unit
   const inv2StepX = 0.5 * latticeInvX;
   const inv2StepY = 0.5 * latticeInvY;
-  const jacXx = (wgX[13]! - wgX[11]!) * inv2StepX;
-  const jacYx = (wgY[13]! - wgY[11]!) * inv2StepX;
-  const jacXy = (wgX[17]! - wgX[7]!) * inv2StepY;
-  const jacYy = (wgY[17]! - wgY[7]!) * inv2StepY;
+  const jacXx = (wgX[5]! - wgX[3]!) * inv2StepX;
+  const jacYx = (wgY[5]! - wgY[3]!) * inv2StepX;
+  const jacXy = (wgX[7]! - wgX[1]!) * inv2StepY;
+  const jacYy = (wgY[7]! - wgY[1]!) * inv2StepY;
 
   // Hoist per-frame layer relief derivative vectors (dz -> screen pixels)
   const dzUnitX = (sinY * rxCosZ - cosY * sinP * rySinZ) * S;
@@ -1247,7 +1230,7 @@ function submitMeshes(): void {
       const cW = slot.cellW;
       for (let i = 0; i < vc; i++) {
         const c00 = cIdx[i]!;
-        const c01 = c00 + 5;
+        const c01 = c00 + 3;
         const wb = i << 2;
         const w00 = cW[wb]!;
         const w10 = cW[wb + 1]!;
@@ -1279,7 +1262,7 @@ function submitMeshes(): void {
       const invTwoL = 1.0 / (2.0 * hairLenPx + 12.0);
       for (let i = 0; i < vc; i++) {
         const c00 = cIdx[i]!;
-        const c01 = c00 + 5;
+        const c01 = c00 + 3;
         const wb = i << 2;
         const w00 = cW[wb]!;
         const w10 = cW[wb + 1]!;
@@ -1445,7 +1428,7 @@ function submitMeshes(): void {
         }
 
         const c00 = cIdx[i]!;
-        const c01 = c00 + 5;
+        const c01 = c00 + 3;
         const wb = i << 2;
         const w00 = cW[wb]!;
         const w10 = cW[wb + 1]!;
@@ -1487,7 +1470,7 @@ function submitMeshes(): void {
         for (let i = 0; i < vc; i++) {
           const dy = (eyeCenterY - rv[i * 6 + 1]!) * 0.04;
           const c00 = cIdx[i]!;
-          const c01 = c00 + 5;
+          const c01 = c00 + 3;
           const wb = i << 2;
           const w00 = cW[wb]!;
           const w10 = cW[wb + 1]!;
@@ -1583,7 +1566,7 @@ export function stepLive2DEngine(dtMs: number): void {
         // Ignore touches starting inside the top status pill, drawer, Tab5 right Studio panel, or collapsed Menu pill
         const outsideStage =
           rig.drawerOpen ||
-          (rig.stagePx === 428 && py < 68 && px > 125 && px < 341) ||
+          (rig.stagePx !== 360 && py < 68 && px > 125 && px < 341) ||
           (rig.stagePx === 360 &&
             (rig.tab5PanelOpen ? px > 360 : px > 540 && py < 56));
         hwPointerBlocked = outsideStage;
@@ -1763,10 +1746,9 @@ export function stepLive2DEngine(dtMs: number): void {
         : rig.mood === "surprised"
           ? -0.24
           : 0.0;
-  rig.earFold = lerp(rig.earFold, earFoldTarget, clamp(dt * 8.0, 0, 1));
-  stepSpringInPlace(rig.earTwitch, rig.earTwitchV, 0, 210, 14, dt);
-  rig.earTwitch = sVal;
-  rig.earTwitchV = sVel;
+  rig.earFold = rig.earFold + (earFoldTarget - rig.earFold) * (dt * 8.0 > 1 ? 1 : dt * 8.0);
+  rig.earTwitchV += (-rig.earTwitch * 210 - rig.earTwitchV * 14) * dt;
+  rig.earTwitch += rig.earTwitchV * dt;
 
   // Natural blinking + independent L/R eyelid targets for expressions (real Wink!)
   let baseLeftOpen = 1.0;
@@ -1849,45 +1831,50 @@ export function stepLive2DEngine(dtMs: number): void {
   rig.mouthForm = lerp(rig.mouthForm, mouthFormTarget, clamp(dt * 10.0, 0, 1));
   rig.blush = lerp(rig.blush, blushTarget, clamp(dt * 7.0, 0, 1));
 
-  // Bounce spring
-  stepSpringInPlace(rig.bounceY, rig.bounceYV, 0, 180, 14, dt);
-  rig.bounceY = sVal;
-  rig.bounceYV = sVel;
+  // Bounce spring (inlined for zero JS call overhead on QuickJS-Oxide)
+  rig.bounceYV += (-rig.bounceY * 180 - rig.bounceYV * 14) * dt;
+  rig.bounceY += rig.bounceYV * dt;
 
   // 3-segment chained hair spring pendulums driven by head velocity + IMU gravity + wind
-  const headVelX = clamp((rig.angleX - rig.prevAngleX) / dt, -14, 14);
+  let headVelX = (rig.angleX - rig.prevAngleX) / dt;
+  if (headVelX < -14) headVelX = -14;
+  else if (headVelX > 14) headVelX = 14;
   const ps = rig.physicsStrength;
   const idleBreeze = Math.sin(rig.time * 1.35) * 0.065 + motionWind * 1.15;
-  const hairDrive = clamp((-headVelX * 0.18 + imuX * 0.65 + idleBreeze) * ps, -1.45, 1.45);
+  let hairDrive = (-headVelX * 0.18 + imuX * 0.65 + idleBreeze) * ps;
+  if (hairDrive < -1.45) hairDrive = -1.45;
+  else if (hairDrive > 1.45) hairDrive = 1.45;
 
-  stepSpringInPlace(rig.hairL0, rig.hairL0V, hairDrive * 0.72, 130, 11.5, dt);
-  rig.hairL0 = sVal; rig.hairL0V = sVel;
-  stepSpringInPlace(rig.hairL1, rig.hairL1V, rig.hairL0 * 1.15 - rig.hairL0V * 0.05, 88, 9.2, dt);
-  rig.hairL1 = sVal; rig.hairL1V = sVel;
-  stepSpringInPlace(rig.hairL2, rig.hairL2V, rig.hairL1 * 1.18 - rig.hairL1V * 0.06, 56, 7.6, dt);
-  rig.hairL2 = sVal; rig.hairL2V = sVel;
+  rig.hairL0V += ((hairDrive * 0.72 - rig.hairL0) * 130 - rig.hairL0V * 11.5) * dt;
+  rig.hairL0 += rig.hairL0V * dt;
+  rig.hairL1V += ((rig.hairL0 * 1.15 - rig.hairL0V * 0.05 - rig.hairL1) * 88 - rig.hairL1V * 9.2) * dt;
+  rig.hairL1 += rig.hairL1V * dt;
+  rig.hairL2V += ((rig.hairL1 * 1.18 - rig.hairL1V * 0.06 - rig.hairL2) * 56 - rig.hairL2V * 7.6) * dt;
+  rig.hairL2 += rig.hairL2V * dt;
 
   const hairDriveR = hairDrive + Math.sin(rig.time * 1.7 + 1.1) * 0.045 * ps;
-  stepSpringInPlace(rig.hairR0, rig.hairR0V, hairDriveR * 0.72, 126, 11.2, dt);
-  rig.hairR0 = sVal; rig.hairR0V = sVel;
-  stepSpringInPlace(rig.hairR1, rig.hairR1V, rig.hairR0 * 1.15 - rig.hairR0V * 0.05, 84, 9.0, dt);
-  rig.hairR1 = sVal; rig.hairR1V = sVel;
-  stepSpringInPlace(rig.hairR2, rig.hairR2V, rig.hairR1 * 1.18 - rig.hairR1V * 0.06, 54, 7.4, dt);
-  rig.hairR2 = sVal; rig.hairR2V = sVel;
+  rig.hairR0V += ((hairDriveR * 0.72 - rig.hairR0) * 126 - rig.hairR0V * 11.2) * dt;
+  rig.hairR0 += rig.hairR0V * dt;
+  rig.hairR1V += ((rig.hairR0 * 1.15 - rig.hairR0V * 0.05 - rig.hairR1) * 84 - rig.hairR1V * 9.0) * dt;
+  rig.hairR1 += rig.hairR1V * dt;
+  rig.hairR2V += ((rig.hairR1 * 1.18 - rig.hairR1V * 0.06 - rig.hairR2) * 54 - rig.hairR2V * 7.4) * dt;
+  rig.hairR2 += rig.hairR2V * dt;
 
-  stepSpringInPlace(rig.hairB0, rig.hairB0V, hairDrive * 0.62, 108, 10.5, dt);
-  rig.hairB0 = sVal; rig.hairB0V = sVel;
-  stepSpringInPlace(rig.hairB1, rig.hairB1V, rig.hairB0 * 1.16 - rig.hairB0V * 0.05, 72, 8.4, dt);
-  rig.hairB1 = sVal; rig.hairB1V = sVel;
-  stepSpringInPlace(rig.hairB2, rig.hairB2V, rig.hairB1 * 1.20 - rig.hairB1V * 0.06, 46, 6.8, dt);
-  rig.hairB2 = sVal; rig.hairB2V = sVel;
+  rig.hairB0V += ((hairDrive * 0.62 - rig.hairB0) * 108 - rig.hairB0V * 10.5) * dt;
+  rig.hairB0 += rig.hairB0V * dt;
+  rig.hairB1V += ((rig.hairB0 * 1.16 - rig.hairB0V * 0.05 - rig.hairB1) * 72 - rig.hairB1V * 8.4) * dt;
+  rig.hairB1 += rig.hairB1V * dt;
+  rig.hairB2V += ((rig.hairB1 * 1.20 - rig.hairB1V * 0.06 - rig.hairB2) * 46 - rig.hairB2V * 6.8) * dt;
+  rig.hairB2 += rig.hairB2V * dt;
 
-  stepSpringInPlace(rig.bangs, rig.bangsV, hairDrive * 0.56, 175, 13.5, dt);
-  rig.bangs = sVal; rig.bangsV = sVel;
+  rig.bangsV += ((hairDrive * 0.56 - rig.bangs) * 175 - rig.bangsV * 13.5) * dt;
+  rig.bangs += rig.bangsV * dt;
 
-  const ahogeTarget = clamp((hairDrive * 0.95 + Math.sin(rig.time * 2.4) * 0.14) * ps, -1.45, 1.45);
-  stepSpringInPlace(rig.ahoge, rig.ahogeV, ahogeTarget, 155, 8.8, dt);
-  rig.ahoge = sVal; rig.ahogeV = sVel;
+  let ahogeTarget = (hairDrive * 0.95 + Math.sin(rig.time * 2.4) * 0.14) * ps;
+  if (ahogeTarget < -1.45) ahogeTarget = -1.45;
+  else if (ahogeTarget > 1.45) ahogeTarget = 1.45;
+  rig.ahogeV += ((ahogeTarget - rig.ahoge) * 155 - rig.ahogeV * 8.8) * dt;
+  rig.ahoge += rig.ahogeV * dt;
 
   submitMeshes();
 }

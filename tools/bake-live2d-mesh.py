@@ -965,7 +965,7 @@ def main():
         if acc_style_code in (1, 2):
             ranges = [(0.0, acc_split_l), (acc_split_l, acc_split_r), (acc_split_r, 1.0)]
             return build_split_subquads_mesh(im, box_acc, ranges, alpha_thresh=16, pad=3)
-        return build_occluded_pruned_grid_mesh(im, box_acc, 2, 2, None, pad_frac=0.035)
+        return build_occluded_pruned_grid_mesh(im, box_acc, 1, 1, None, pad_frac=0.035)
 
     # Layer export specs: (tex_slot, key, filename, image, size_1x, psm, builder_fn)
     mesh_specs = [
@@ -979,12 +979,12 @@ def main():
             lambda im: build_occluded_pruned_grid_mesh(
                 im,
                 box_hair_back,
+                2,
                 3,
-                4,
                 fg_occ,
                 pad_frac=0.03,
-                x_splits=[0.0, 0.31, 0.69, 1.0],
-                y_splits=[0.0, 0.15, 0.44, 0.78, 1.0],
+                x_splits=[0.0, 0.5, 1.0],
+                y_splits=[0.0, 0.16, 0.54, 1.0],
             ),
         ),
         (
@@ -994,7 +994,7 @@ def main():
             c_body,
             (128, 64),
             2,
-            lambda im: build_occluded_pruned_grid_mesh(im, box_body, 2, 2, None, pad_frac=0.035),
+            lambda im: build_occluded_pruned_grid_mesh(im, box_body, 1, 2, None, pad_frac=0.035),
         ),
         (
             2,
@@ -1003,7 +1003,7 @@ def main():
             c_head,
             (128, 128),
             2,
-            lambda im: build_occluded_pruned_grid_mesh(im, box_head, 2, 3, None, pad_frac=0.035),
+            lambda im: build_occluded_pruned_grid_mesh(im, box_head, 2, 2, None, pad_frac=0.035),
         ),
         (
             3,
@@ -1011,7 +1011,7 @@ def main():
             f"{slug}_blush.png",
             blush,
             (64, 32),
-            3,
+            2,
             lambda im: build_split_subquads_mesh(im, blush_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=14, pad=2),
         ),
         (
@@ -1029,7 +1029,7 @@ def main():
             f"{slug}_eye_iris.png",
             eye_iris,
             (128, 64),
-            3,
+            2,
             lambda im: build_split_subquads_mesh(im, eye_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=16, pad=2),
         ),
         (
@@ -1073,7 +1073,7 @@ def main():
             c_hair_left,
             (64, 128),
             2,
-            lambda im: build_silhouette_strip_mesh(im, box_hair_left, 1, 3, pad_frac=0.04),
+            lambda im: build_silhouette_strip_mesh(im, box_hair_left, 1, 2, pad_frac=0.04),
         ),
         (
             9,
@@ -1082,7 +1082,7 @@ def main():
             c_hair_right,
             (64, 128),
             2,
-            lambda im: build_silhouette_strip_mesh(im, box_hair_right, 1, 3, pad_frac=0.04),
+            lambda im: build_silhouette_strip_mesh(im, box_hair_right, 1, 2, pad_frac=0.04),
         ),
         (
             10,
@@ -1091,7 +1091,7 @@ def main():
             c_hair_front,
             (128, 128),
             2,
-            lambda im: build_occluded_pruned_grid_mesh(im, box_hair_front, 2, 2, None, pad_frac=0.035),
+            lambda im: build_occluded_pruned_grid_mesh(im, box_hair_front, 2, 1, None, pad_frac=0.035),
         ),
         (
             11,

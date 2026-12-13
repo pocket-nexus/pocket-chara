@@ -12,7 +12,7 @@
     "linear": false
   },
   "images/sora_blush.png": {
-    "psm": 3,
+    "psm": 2,
     "linear": false
   },
   "images/sora_eye_sclera.png": {
@@ -20,7 +20,7 @@
     "linear": false
   },
   "images/sora_eye_iris.png": {
-    "psm": 3,
+    "psm": 2,
     "linear": false
   },
   "images/sora_eye_lash.png": {

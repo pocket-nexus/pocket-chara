@@ -291,16 +291,26 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
     expect(parsed.textures.length).toBe(L2D_TEX_SLOT_COUNT);
     expect(swBytes.byteLength).toBeLessThan(360 * 1024);
 
-    // Decode both a PSM_4444 (hairBack) and a PSM_8888 (eyeIris) texture to RGBA
+    // Decode PSM_4444 (hairBack, eyeIris) and synthetic PSM_8888 textures to RGBA
     const hairBackTex = parsed.textures.find((t) => t.texSlot === 0)!;
     expect(hairBackTex.psm).toBe(2);
     const hairRgba = decodePakTextureToRgba(hairBackTex);
     expect(hairRgba.byteLength).toBe(hairBackTex.width * hairBackTex.height * 4);
 
     const irisTex = parsed.textures.find((t) => t.texSlot === 5)!;
-    expect(irisTex.psm).toBe(3);
+    expect(irisTex.psm).toBe(2);
     const irisRgba = decodePakTextureToRgba(irisTex);
     expect(irisRgba.byteLength).toBe(irisTex.width * irisTex.height * 4);
+
+    const synthetic8888 = decodePakTextureToRgba({
+      texSlot: 5,
+      psm: 3,
+      width: 2,
+      height: 2,
+      flags: 0,
+      pixels: new Uint8Array(16).fill(0x80),
+    });
+    expect(synthetic8888.byteLength).toBe(16);
 
     // Tab5 @2x pack validates cleanly too
     const t5Bytes = new Uint8Array(readFileSync("assets/characters/mika/mika-tab5.l2d.pak"));

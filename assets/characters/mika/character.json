@@ -14,7 +14,7 @@
     "accDz": -0.04,
     "accSplitL": 0.37,
     "accSplitR": 0.66,
-    "eyeSpanX": 1.2829,
+    "eyeSpanX": 1.3076,
     "eyeSpanY": 0.5264,
     "hairBackSway": 1.0,
     "hairSideSway": 1.0,
@@ -39,12 +39,12 @@
     ]
   },
   "metrics": {
-    "vertices": 118,
-    "triangles": 88,
-    "activeAreaPct": 160.9,
-    "psramBytes1x": 303104,
-    "pakBytesStopwatch": 307320,
-    "pakBytesTab5": 1216632,
+    "vertices": 99,
+    "triangles": 66,
+    "activeAreaPct": 180.6,
+    "psramBytes1x": 282624,
+    "pakBytesStopwatch": 286120,
+    "pakBytesTab5": 1133992,
     "lineartRgb": [
       68,
       41,

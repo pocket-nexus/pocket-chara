@@ -68,12 +68,12 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
       class={rootBg}
       debugName="stopwatch-live2d-root"
       onPress={() => stageQuickTap(m)}
-      onPanStart={(e: GestureEvent) => stageTouchStart(e.x - 19, e.y - 42)}
-      onPanMove={(e: GestureEvent) => stageTouchMove(e.x - 19, e.y - 42)}
+      onPanStart={(e: GestureEvent) => stageTouchStart(e.x - 49, e.y - 64)}
+      onPanMove={(e: GestureEvent) => stageTouchMove(e.x - 49, e.y - 64)}
       onPanEnd={() => stageTouchEnd()}
     >
-      {/* Full-screen unobstructed 428x428 Live2D ArtMesh Stage + finger-follow field */}
-      <Live2DStage m={m} stageSize={428} offsetLeft={19} offsetTop={42} />
+      {/* Round-bezel-fitted 368x368 Live2D ArtMesh Stage (26% fewer shaded pixels on AMOLED) */}
+      <Live2DStage m={m} stageSize={368} offsetLeft={49} offsetTop={64} />
 
       {/* Circular-safe top bar (shows time + expression, tap to open controls) */}
       <View

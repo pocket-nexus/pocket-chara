@@ -20,8 +20,8 @@ export function Live2DStage(props: {
 }) {
   const { stageSize, offsetLeft, offsetTop } = props;
   const layerClass =
-    stageSize === 428
-      ? "absolute left-0 top-0 w-[428px] h-[428px]"
+    stageSize === 368
+      ? "absolute left-0 top-0 w-[368px] h-[368px]"
       : "absolute left-0 top-0 w-[360px] h-[360px]";
 
   return (
