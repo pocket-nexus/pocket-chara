@@ -1,6 +1,7 @@
-# Dependencies & vendored toolchains (managed separately)
+# Dependencies & vendored toolchains (managed separately via tools/setup-vendor.sh)
 vendor/
 node_modules/
+.lody/
 
 # Build & deployment outputs
 dist/

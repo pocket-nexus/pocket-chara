@@ -1,10 +1,16 @@
 {
-  "name": "pocket-live2d",
+  "name": "pocket-chara",
   "version": "0.1.0",
-  "private": true,
+  "license": "Apache-2.0",
   "type": "module",
-  "description": "Nano Banana 3 layered Live2D interactive anime companion for M5Stack StopWatch & Tab5 built with Perceus-UI, QuickJS-Oxide, PocketJS, and m5stack-firmware.",
+  "description": "Multi-character layered Live2D interactive anime companion & creator toolkit for M5Stack StopWatch (ESP32-S3) and Tab5 (ESP32-P4) built with Perceus-UI, QuickJS-Oxide, PocketJS, and m5stack-firmware.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pocket-nexus/pocket-chara.git"
+  },
+  "homepage": "https://github.com/pocket-nexus/pocket-chara#readme",
   "scripts": {
+    "setup:vendor": "bash tools/setup-vendor.sh",
     "check:stopwatch": "vendor/quickjs-oxide/target/release/qjsc ui check --strict src/stopwatch/app.tsx",
     "check:tab5": "vendor/quickjs-oxide/target/release/qjsc ui check --strict src/tab5/app.tsx",
     "check": "bun run check:stopwatch && bun run check:tab5",
