@@ -5,7 +5,7 @@ description: Create, visually QA, bake, preview, and push custom anime humanoid 
 
 # Live2D Character Maker (M5Stack StopWatch & Tab5)
 
-Turn any anime humanoid concept (text prompt **or** an existing anime portrait/OC/sticker sheet) into a self-contained `.l2d.pak` (**~279 KiB @1x** all-`PSM_4444` for StopWatch at **25.6–26.7 FPS**, **~1.1 MiB @2x** for Tab5 at **16–19.4 FPS** with live face tracking), visually verify every layer, preview it in the QuickJS-Oxide WASM simulator, and push it directly to M5Stack hardware.
+Turn any anime humanoid concept (text prompt **or** an existing anime portrait/OC/sticker sheet) into a self-contained `.l2d.pak` (**~279 KiB @1x** all-`PSM_4444` for StopWatch at **22.6–27.9 FPS** sharp 1×1, **~1.1 MiB @2x** for Tab5 at **16–19.4 FPS** with live face tracking), visually verify every layer, preview it in the QuickJS-Oxide WASM simulator, and push it directly to M5Stack hardware.
 
 > **Scope**: Anime humanoid bust-up portraits (girls, boys, chibi, short/long hair, optional headwear/ears/glasses/hairpins). Users supply their own `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) for Nano Banana 3 layer generation/decomposition.
 
