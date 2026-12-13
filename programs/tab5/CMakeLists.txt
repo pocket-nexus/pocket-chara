@@ -6,9 +6,5 @@ include(${CMAKE_CURRENT_LIST_DIR}/../../vendor/m5stack-firmware/platforms/esp-id
 list(APPEND EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/../../vendor/m5stack-firmware/platforms/esp-idf/m5_bsp_tab5")
 set(IDF_TARGET esp32p4)
-if(SDKCONFIG_DEFAULTS MATCHES "sdkconfig\\.(aot|oxide)")
-    idf_build_set_property(DEPENDENCIES_LOCK
-        "${CMAKE_CURRENT_LIST_DIR}/../../vendor/m5stack-firmware/programs/tab5/dependencies.aot.lock")
-endif()
 idf_build_set_property(MINIMAL_BUILD ON)
 project(tab5_live2d)

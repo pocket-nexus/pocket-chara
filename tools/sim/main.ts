@@ -85,7 +85,6 @@ const el = {
   btnModeJs: document.getElementById("btn-mode-js")!,
   btnKeyA: document.getElementById("btn-key-a")!,
   btnKeyB: document.getElementById("btn-key-b")!,
-  btnKeyAB: document.getElementById("btn-key-ab")!,
   imuX: document.getElementById("imu-x") as HTMLInputElement,
   imuY: document.getElementById("imu-y") as HTMLInputElement,
   imuXVal: document.getElementById("imu-x-val")!,
@@ -613,7 +612,6 @@ function pulseButton(mask: number): void {
 
 el.btnKeyA.addEventListener("click", () => pulseButton(BTN_A));
 el.btnKeyB.addEventListener("click", () => pulseButton(BTN_B));
-el.btnKeyAB.addEventListener("click", () => pulseButton(BTN_A | BTN_B));
 
 const updateImuLabels = () => {
   el.imuXVal.textContent = `${Number(el.imuX.value).toFixed(2)} g`;

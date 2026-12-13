@@ -45,6 +45,11 @@ import {
   hwAccelY,
   hwCharCount,
   hwCharIndex,
+  hwFaceDetected,
+  hwFaceRoll,
+  hwFaceSize,
+  hwFaceX,
+  hwFaceY,
   hwGyroX,
   hwGyroY,
   hwHasPointerBridge,
@@ -169,10 +174,8 @@ interface MeshBufferSlot {
   buffer: ArrayBuffer;
   dv: DataView;
   bytes: Uint8Array;
-  fullBytes: Uint8Array | null;
   f32: Float32Array;
   hairLen: number;
-  usingFull: boolean;
   nodeId: number;
   texHandle: number;
   cleared: boolean;
@@ -338,7 +341,6 @@ function buildMouthAux(spec: CharacterMeshLayer): void {
 
 function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void {
   slot.spec = spec;
-  slot.usingFull = false;
   slot.hairLen = Math.max(0.08, (spec.box[3] ?? 1) - (spec.box[1] ?? 0));
   if (slot.key === "eyeLash") buildEyeLashAux(spec);
   else if (slot.key === "mouth") buildMouthAux(spec);
@@ -351,18 +353,13 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
     slot.buffer = new ArrayBuffer(0);
     slot.dv = new DataView(slot.buffer);
     slot.bytes = EMPTY_BYTES;
-    slot.fullBytes = null;
     slot.f32 = new Float32Array(0);
     return;
   }
-  const fullIc = spec.fullIndices ? spec.fullIndices.length : ic;
-  const maxIc = fullIc > ic ? fullIc : ic;
-  const byteLen = 8 + vc * 16 + maxIc * 2;
-  const allocLen = (byteLen + 3) & ~3; // Float32Array requires 4-byte multiple even when maxIc is odd!
+  const byteLen = 8 + vc * 16 + ic * 2;
+  const allocLen = (byteLen + 3) & ~3; // Float32Array requires 4-byte multiple even when ic is odd!
   const buffer = new ArrayBuffer(allocLen);
-  const fullView = new Uint8Array(buffer, 0, byteLen);
-  const normalByteLen = 8 + vc * 16 + ic * 2;
-  const bytes = normalByteLen === byteLen ? fullView : fullView.subarray(0, normalByteLen);
+  const bytes = new Uint8Array(buffer, 0, byteLen);
   const dv = new DataView(buffer);
   const f32 = new Float32Array(buffer);
 
@@ -413,7 +410,6 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
   slot.buffer = buffer;
   slot.dv = dv;
   slot.bytes = bytes;
-  slot.fullBytes = spec.fullIndices ? fullView : null;
   slot.f32 = f32;
   if (slot.key === "eyeLash") {
     const lLen = 8 + vc * 16 + eyeLashLeftIdx.length * 2;
@@ -436,10 +432,8 @@ function createMeshSlot(layerIdx: number): MeshBufferSlot {
     buffer: new ArrayBuffer(0),
     dv: new DataView(new ArrayBuffer(0)),
     bytes: EMPTY_BYTES,
-    fullBytes: null,
     f32: new Float32Array(0),
     hairLen: 0.5,
-    usingFull: false,
     nodeId: 0,
     texHandle: -1,
     cleared: false,
@@ -463,10 +457,9 @@ const rig = {
   time: 0,
   mood: "calm" as Live2DMood,
   imuEnabled: true,
+  faceEnabled: false,
   autoGaze: true,
   physicsStrength: 1.0,
-  explodeTarget: 0,
-  explode: 0,
 
   // Active one-shot motion preset (nod / tilt / breeze / bounce)
   motion: "none" as Live2DMotion,
@@ -513,6 +506,12 @@ const rig = {
   imuSmoothX: 0,
   imuSmoothY: 0,
   imuBaseY: 0,
+
+  // Smooth front-camera face tracking (Tab5 SC2356/SC202CS + ESP-DL)
+  faceSmoothX: 0,
+  faceSmoothY: 0,
+  faceSmoothRoll: 0,
+  faceHoldTimer: 0,
 
   // Cat ears & ahoge dynamics
   earFold: 0,
@@ -689,8 +688,6 @@ export function resetLive2DEngine(): void {
   rig.motion = "none";
   rig.motionTime = 0;
   rig.motionDuration = 0;
-  rig.explodeTarget = 0;
-  rig.explode = 0;
   rig.angleX = 0;
   rig.angleY = 0;
   rig.angleZ = 0;
@@ -723,6 +720,11 @@ export function resetLive2DEngine(): void {
   rig.imuSmoothX = 0;
   rig.imuSmoothY = 0;
   rig.imuBaseY = 0;
+  rig.faceEnabled = false;
+  rig.faceSmoothX = 0;
+  rig.faceSmoothY = 0;
+  rig.faceSmoothRoll = 0;
+  rig.faceHoldTimer = 0;
   prevHwPointerDown = false;
   hwPointerBlocked = false;
   rig.earFold = 0;
@@ -761,7 +763,6 @@ export function resetLive2DEngine(): void {
     slot.nodeId = 0;
     slot.texHandle = -1;
     slot.cleared = false;
-    slot.usingFull = false;
   }
 }
 
@@ -815,16 +816,19 @@ export function triggerLive2DMotion(motion: Live2DMotion): void {
   }
 }
 
-export function setLive2DExplode(on: boolean): void {
-  rig.explodeTarget = on ? 1 : 0;
-}
-
 export function setLive2DOptions(opts: {
   imuEnabled?: boolean;
+  faceEnabled?: boolean;
   autoGaze?: boolean;
   physicsStrength?: number;
 }): void {
   if (opts.imuEnabled !== undefined) rig.imuEnabled = opts.imuEnabled;
+  if (opts.faceEnabled !== undefined) {
+    rig.faceEnabled = opts.faceEnabled;
+    if (!opts.faceEnabled) {
+      rig.faceHoldTimer = 0;
+    }
+  }
   if (opts.autoGaze !== undefined) rig.autoGaze = opts.autoGaze;
   if (opts.physicsStrength !== undefined) rig.physicsStrength = clamp(opts.physicsStrength, 0.4, 1.8);
 }
@@ -1003,7 +1007,6 @@ function submitMeshes(): void {
   ensureHostBindings();
 
   const S = rig.stagePx;
-  const ex = rig.explode;
 
   const isSleepy = rig.mood === "sleepy";
   const isHappy = rig.mood === "happy";
@@ -1190,36 +1193,9 @@ function submitMeshes(): void {
     const rv = slot.rv;
     const f32 = slot.f32;
 
-    // Swap between hollow (occluded-pruned) and full index buffer only when Explode toggles
-    if (slot.fullBytes !== null && spec.fullIndices) {
-      const wantFull = ex > 0.005;
-      if (wantFull !== slot.usingFull) {
-        slot.usingFull = wantFull;
-        const srcIdx = wantFull ? spec.fullIndices : spec.indices;
-        const ic = srcIdx.length;
-        slot.dv.setUint16(2, ic, true);
-        const idxBase = 8 + vc * 16;
-        for (let j = 0; j < ic; j++) {
-          slot.dv.setUint16(idxBase + j * 2, srcIdx[j]!, true);
-        }
-      }
-    }
-
-    let explodeDx = 0;
-    if (ex > 0.001) {
-      if (sIdx === 0) explodeDx = -0.22 * ex;
-      else if (sIdx === 1) explodeDx = -0.10 * ex;
-      else if (sIdx === 8) explodeDx = -0.09 * ex;
-      else if (sIdx === 9) explodeDx = 0.09 * ex;
-      else if (sIdx === 10) explodeDx = 0.14 * ex;
-      else if (sIdx === 11) explodeDx = 0.19 * ex;
-      else explodeDx = 0.04 * ex;
-    }
-
     // Parent BodyDeformer: torso weight shift + breathing + lean (bottom hem pinned flush!)
     if (sIdx === 1) {
       const breathExpand = rig.breath * 0.020;
-      const exPx = explodeDx * S;
       for (let i = 0; i < vc; i++) {
         const i6 = i * 6;
         const rx = rv[i6]!;
@@ -1232,7 +1208,7 @@ function submitMeshes(): void {
         const nx = headCx + rotX + bodyShiftX * anchor;
         const ny = anchor <= 0.01 ? 1.005 : ry + rotY + bodyYShift * anchor;
         const base = 2 + i * 4;
-        f32[base] = nx * S + exPx;
+        f32[base] = nx * S;
         f32[base + 1] = ny * S;
       }
       ui.setMesh(slot.nodeId, tex, slot.bytes);
@@ -1249,7 +1225,7 @@ function submitMeshes(): void {
     else if (sIdx === 10) dz = 0.075;
     else if (sIdx === 11) dz = activeRig.accDz;
 
-    const layerOffX = dz * dzUnitX + explodeDx * S;
+    const layerOffX = dz * dzUnitX;
     const layerOffY = dz * dzUnitY;
 
     // Fast Path A: Static-rest face layers (headBase, blush) -> pure pre-baked 4-tap bilinear!
@@ -1650,8 +1626,27 @@ export function stepLive2DEngine(dtMs: number): void {
   const imuX = rig.imuSmoothX;
   const imuY = rig.imuSmoothY;
 
-  // Smooth explode progress
-  rig.explode = lerp(rig.explode, rig.explodeTarget, clamp(dt * 8.5, 0, 1));
+  // Front-camera face tracking low-pass filter (8-10 Hz detections -> silky 60 Hz motion)
+  const rawFaceDetected = rig.faceEnabled && hwFaceDetected();
+  if (rawFaceDetected) {
+    const faceAlpha = clamp(dt * 9.0, 0, 1);
+    const fx = hwFaceX();
+    const fy = hwFaceY();
+    const fr = hwFaceRoll();
+    rig.faceSmoothX = lerp(rig.faceSmoothX, Math.abs(fx) < 0.03 ? 0 : fx, faceAlpha);
+    rig.faceSmoothY = lerp(rig.faceSmoothY, Math.abs(fy) < 0.03 ? 0 : fy, faceAlpha);
+    rig.faceSmoothRoll = lerp(rig.faceSmoothRoll, Math.abs(fr) < 0.04 ? 0 : fr, faceAlpha);
+    rig.faceHoldTimer = 0.75;
+  } else if (rig.faceHoldTimer > 0) {
+    rig.faceHoldTimer -= dt;
+    if (rig.faceHoldTimer < 0) rig.faceHoldTimer = 0;
+  } else {
+    const decay = clamp(dt * 4.5, 0, 1);
+    rig.faceSmoothX = lerp(rig.faceSmoothX, 0, decay);
+    rig.faceSmoothY = lerp(rig.faceSmoothY, 0, decay);
+    rig.faceSmoothRoll = lerp(rig.faceSmoothRoll, 0, decay);
+  }
+  const faceTracking = rig.faceEnabled && (rawFaceDetected || rig.faceHoldTimer > 0);
 
   // Organic breathing wave (slower & deeper when sleepy)
   const breathFreq = rig.mood === "sleepy" ? 1.35 : 2.05;
@@ -1702,32 +1697,52 @@ export function stepLive2DEngine(dtMs: number): void {
     if (rig.touchHoldTimer < 0) rig.touchHoldTimer = 0;
   }
 
-  // Hands-free target: IMU tilt + gentle natural idle gaze/micro-sway
+  // Hands-free target: front-camera face follow (priority) OR IMU tilt + gentle idle gaze
   if (!rig.touchActive && rig.touchHoldTimer <= 0) {
-    if (rig.autoGaze) {
-      rig.idleGazeTimer -= dt;
-      if (rig.idleGazeTimer <= 0) {
-        rig.idleGazeTimer = 2.0 + (Math.sin(rig.time * 7.3) + 1.0) * 1.1;
-        rig.idleTargetX = Math.sin(rig.time * 1.17) * 0.28;
-        rig.idleTargetY = Math.cos(rig.time * 0.89) * 0.18;
-      }
-      rig.targetEyeX = lerp(rig.targetEyeX, clamp(rig.idleTargetX + imuX * 0.72, -1, 1), clamp(dt * 5.0, 0, 1));
-      rig.targetEyeY = lerp(rig.targetEyeY, clamp(rig.idleTargetY + imuY * 0.60, -1, 1), clamp(dt * 5.0, 0, 1));
+    if (faceTracking) {
+      // Soft-knee gain so natural desktop head motion produces expressive eye contact & head turn
+      const fxRaw = rig.faceSmoothX * 1.45;
+      const fyRaw = rig.faceSmoothY * 1.35;
+      const aimX = clamp(fxRaw / (1.0 + Math.abs(fxRaw) * 0.25), -1.0, 1.0);
+      const aimY = clamp(fyRaw / (1.0 + Math.abs(fyRaw) * 0.25), -1.0, 1.0);
+      const proxLift = hwFaceSize() > 0.42 ? -0.08 : 0.0;
+      const trackAlpha = clamp(dt * 10.0, 0, 1);
+      rig.targetEyeX = lerp(rig.targetEyeX, clamp(aimX * 1.12, -1.0, 1.0), trackAlpha);
+      rig.targetEyeY = lerp(rig.targetEyeY, clamp(aimY * 1.05 + proxLift, -1.0, 1.0), trackAlpha);
+      rig.targetAngleX = clamp(aimX * 0.96 + imuX * 0.22, -1.05, 1.05);
+      rig.targetAngleY = clamp(aimY * 0.85 + proxLift + imuY * 0.18, -0.9, 0.9);
+      rig.targetAngleZ = clamp(
+        aimX * 0.26 + rig.faceSmoothRoll * 0.48 + imuX * 0.15,
+        -0.55,
+        0.55,
+      );
     } else {
-      rig.targetEyeX = lerp(rig.targetEyeX, clamp(imuX * 0.75, -1, 1), clamp(dt * 5.5, 0, 1));
-      rig.targetEyeY = lerp(rig.targetEyeY, clamp(imuY * 0.62, -1, 1), clamp(dt * 5.5, 0, 1));
+      if (rig.autoGaze) {
+        rig.idleGazeTimer -= dt;
+        if (rig.idleGazeTimer <= 0) {
+          rig.idleGazeTimer = 2.0 + (Math.sin(rig.time * 7.3) + 1.0) * 1.1;
+          rig.idleTargetX = Math.sin(rig.time * 1.17) * 0.28;
+          rig.idleTargetY = Math.cos(rig.time * 0.89) * 0.18;
+        }
+        rig.targetEyeX = lerp(rig.targetEyeX, clamp(rig.idleTargetX + imuX * 0.72, -1, 1), clamp(dt * 5.0, 0, 1));
+        rig.targetEyeY = lerp(rig.targetEyeY, clamp(rig.idleTargetY + imuY * 0.60, -1, 1), clamp(dt * 5.0, 0, 1));
+      } else {
+        rig.targetEyeX = lerp(rig.targetEyeX, clamp(imuX * 0.75, -1, 1), clamp(dt * 5.5, 0, 1));
+        rig.targetEyeY = lerp(rig.targetEyeY, clamp(imuY * 0.62, -1, 1), clamp(dt * 5.5, 0, 1));
+      }
+      const microX = Math.sin(rig.time * 0.72) * 0.07 + imuX * 0.78;
+      const microY = Math.cos(rig.time * 0.54) * 0.05 + imuY * 0.64;
+      rig.targetAngleX = clamp(rig.idleTargetX * 0.42 + microX, -1.0, 1.0);
+      rig.targetAngleY = clamp(rig.idleTargetY * 0.35 + microY, -0.9, 0.9);
+      rig.targetAngleZ = clamp(Math.sin(rig.time * 0.61) * 0.06 + imuX * 0.36, -0.5, 0.5);
     }
-    const microX = Math.sin(rig.time * 0.72) * 0.07 + imuX * 0.78;
-    const microY = Math.cos(rig.time * 0.54) * 0.05 + imuY * 0.64;
-    rig.targetAngleX = clamp(rig.idleTargetX * 0.42 + microX, -1.0, 1.0);
-    rig.targetAngleY = clamp(rig.idleTargetY * 0.35 + microY, -0.9, 0.9);
-    rig.targetAngleZ = clamp(Math.sin(rig.time * 0.61) * 0.06 + imuX * 0.36, -0.5, 0.5);
   }
 
   // Smoothly track target eyes -> head -> body (cascading natural timing!)
-  const eyeRate = clamp(dt * (rig.touchActive ? 20.0 : 10.0), 0, 1);
-  const headRate = clamp(dt * (rig.touchActive ? 10.5 : 4.8), 0, 1);
-  const bodyRate = clamp(dt * (rig.touchActive ? 5.2 : 3.2), 0, 1);
+  const activeLook = rig.touchActive || faceTracking;
+  const eyeRate = clamp(dt * (rig.touchActive ? 20.0 : faceTracking ? 15.0 : 10.0), 0, 1);
+  const headRate = clamp(dt * (rig.touchActive ? 10.5 : faceTracking ? 7.8 : 4.8), 0, 1);
+  const bodyRate = clamp(dt * (activeLook ? 4.8 : 3.2), 0, 1);
 
   rig.prevAngleX = rig.angleX;
   rig.prevAngleY = rig.angleY;
@@ -1899,7 +1914,8 @@ export function getLive2DStateSnapshot() {
     blush: rig.blush,
     hairL2: rig.hairL2,
     hairB2: rig.hairB2,
-    explode: rig.explode,
+    faceEnabled: rig.faceEnabled,
+    faceTracking: rig.faceEnabled && (hwFaceDetected() || rig.faceHoldTimer > 0),
     stageOffsetX: rig.stageOffsetX,
     tab5PanelOpen: rig.tab5PanelOpen,
     headBaseBytes: slots[2]!.bytes,

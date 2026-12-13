@@ -9,6 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "live2d_chars_tab5.h"
+#include "live2d_face_tab5.h"
 #include "m5/tab5.h"
 #include "m5_pocket/app.h"
 #include "services.h"
@@ -77,14 +78,40 @@ static bool read_touch(void *context, float *x, float *y) {
   return true;
 }
 
+static void publish_face_bridge(void) {
+  live2d_face_snapshot_t face;
+  live2d_face_tab5_get_snapshot(&face);
+  m5_pocket_bridge_set_number("faceReady", face.ready ? 1.0 : 0.0);
+  m5_pocket_bridge_set_number("faceDetected", face.detected ? 1.0 : 0.0);
+  if (face.detected) {
+    m5_pocket_bridge_set_number("faceX", (double)face.x);
+    m5_pocket_bridge_set_number("faceY", (double)face.y);
+    m5_pocket_bridge_set_number("faceRoll", (double)face.roll);
+    m5_pocket_bridge_set_number("faceSize", (double)face.size);
+  }
+}
+
+static bool handle_face_request(const m5_pocket_request *request) {
+  if (!request || !request->name || request->name_length != 4 ||
+      strncmp(request->name, "face", 4) != 0)
+    return false;
+  const char *arg = request->text ? request->text : "";
+  const bool enable = !(strcmp(arg, "off") == 0 || strcmp(arg, "0") == 0);
+  live2d_face_tab5_set_enabled(enable);
+  return true;
+}
+
 static void before_frame(void *context) {
   tab5_services_publish(context);
+  publish_face_bridge();
   if (s_app)
     live2d_chars_tab5_before_frame(s_app);
 }
 
 static void on_request(void *context, const m5_pocket_request *request) {
   if (live2d_chars_tab5_handle_request(s_app, request))
+    return;
+  if (handle_face_request(request))
     return;
   tab5_services_request(context, request);
 }
@@ -162,6 +189,7 @@ void app_main(void) {
   config.before_frame = before_frame;
   config.on_request = on_request;
   ESP_ERROR_CHECK(m5_pocket_app_start(&config, &s_app));
+  live2d_face_tab5_start();
 
   m5_pocket_app_stats last = {0};
   for (;;) {

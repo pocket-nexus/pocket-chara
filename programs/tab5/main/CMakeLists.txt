@@ -4,6 +4,7 @@ idf_component_register(
     SRCS
         "live2d_main.c"
         "live2d_chars_tab5.c"
+        "live2d_face_tab5.cpp"
         "${UPSTREAM_TAB5_MAIN}/services.c"
         "${UPSTREAM_TAB5_MAIN}/sound.c"
     INCLUDE_DIRS "${CMAKE_CURRENT_LIST_DIR}" "${UPSTREAM_TAB5_MAIN}"
@@ -11,10 +12,13 @@ idf_component_register(
     PRIV_REQUIRES
         esp_driver_dma
         esp_driver_gpio
+        esp_driver_ledc
         esp_lcd
         esp_mm
         esp_rom
         esp_timer
+        esp_video
+        human_face_detect
         fatfs
         wear_levelling
         heap

@@ -23,7 +23,7 @@ import {
   stepAppFrame,
   switchCharacter,
   syncClockBattery,
-  toggleExplode,
+  toggleFaceTracking,
   toggleImu,
   toggleTab5Panel,
   type Live2DAppModel,
@@ -256,15 +256,15 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
             </View>
             <View
               class={
-                m.explodeOn
+                m.faceEnabled
                   ? "w-[121px] h-[32px] rounded-[9px] bg-[#5B6CFF] flex items-center justify-center"
                   : "w-[121px] h-[32px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               }
-              debugName="tab5-btn-explode"
-              onPress={() => toggleExplode(m)}
+              debugName="tab5-btn-face"
+              onPress={() => toggleFaceTracking(m)}
             >
               <Text class="text-xs font-bold text-white">
-                {m.explodeOn ? "Merge" : "Explode"}
+                {m.faceEnabled ? "Face: On" : "Face: Off"}
               </Text>
             </View>
           </View>

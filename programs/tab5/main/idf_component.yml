@@ -1,3 +1,5 @@
 dependencies:
   idf: ">=6.0,<6.3"
   chmorgan/esp-libhelix-mp3: "1.0.3"
+  espressif/esp_video: "^2.6.0"
+  espressif/human_face_detect: "^0.5.3"

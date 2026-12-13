@@ -7,7 +7,6 @@
  *   - Tilt StopWatch (IMU)  -> smooth gravity gaze, head/body lean, and hair sway
  *   - Button A              -> cycle 6 expressions (Normal, Happy, Wink, Shy, Surprised, Sleepy)
  *   - Button B              -> toggle IMU tilt follow
- *   - Button A+B            -> toggle ArtMesh layer explode
  *   - Tap top bar           -> optional translucent expression & motion sheet
  */
 
@@ -29,9 +28,9 @@ import {
   stepAppFrame,
   switchCharacter,
   syncClockBattery,
+  toggleAutoGaze,
   toggleCharUploadAp,
   toggleDrawer,
-  toggleExplode,
   toggleImu,
   type Live2DAppModel,
 } from "../shared/model";
@@ -45,7 +44,6 @@ function subscriptions(m: Focus<Live2DAppModel>, sub: Sub) {
   sub.every(1000, () => syncClockBattery(m));
   sub.button("A", () => cycleMood(m, 1));
   sub.button("B", () => toggleImu(m));
-  sub.button("A+B", () => toggleExplode(m));
 }
 
 function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
@@ -273,15 +271,15 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
               </View>
               <View
                 class={
-                  m.explodeOn
+                  m.autoGaze
                     ? "w-[131px] h-[30px] rounded-[10px] bg-[#5B6CFF] flex items-center justify-center"
                     : "w-[131px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
                 }
-                debugName="sw-btn-explode"
-                onPress={() => toggleExplode(m)}
+                debugName="sw-btn-gaze"
+                onPress={() => toggleAutoGaze(m)}
               >
                 <Text class="text-xs font-bold text-white">
-                  {m.explodeOn ? "Merge" : "Explode"}
+                  {m.autoGaze ? "Gaze: On" : "Gaze: Off"}
                 </Text>
               </View>
             </View>

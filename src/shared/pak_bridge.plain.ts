@@ -83,6 +83,13 @@ interface Live2DHwState {
   pointerX: number;
   pointerY: number;
   hasPointer: boolean;
+  // Front-camera face tracking (Tab5 SC2356/SC202CS + ESP-DL human_face_detect)
+  faceReady: boolean;
+  faceDetected: boolean;
+  faceX: number;
+  faceY: number;
+  faceRoll: number;
+  faceSize: number;
   // Multi-character pack bridge state (from firmware / simulator)
   charCount: number;
   charIndex: number;
@@ -114,6 +121,12 @@ const hwState: Live2DHwState = {
   pointerX: 233,
   pointerY: 233,
   hasPointer: false,
+  faceReady: false,
+  faceDetected: false,
+  faceX: 0,
+  faceY: 0,
+  faceRoll: 0,
+  faceSize: 0,
   charCount: 1,
   charIndex: 0,
   charGen: 0,
@@ -277,6 +290,12 @@ export function resetTextureBridge(): void {
   hwState.hasImu = false;
   hwState.pointerDown = false;
   hwState.hasPointer = false;
+  hwState.faceReady = false;
+  hwState.faceDetected = false;
+  hwState.faceX = 0;
+  hwState.faceY = 0;
+  hwState.faceRoll = 0;
+  hwState.faceSize = 0;
   hwState.charCount = 1;
   hwState.charIndex = 0;
   hwState.charGen = 0;
@@ -344,6 +363,18 @@ function onBridgeNumber(name: string, raw: unknown): void {
     hwState.charBuiltin = v > 0.5;
   } else if (name === "charApActive") {
     hwState.charApActive = v > 0.5;
+  } else if (name === "faceReady") {
+    hwState.faceReady = v > 0.5;
+  } else if (name === "faceDetected") {
+    hwState.faceDetected = v > 0.5;
+  } else if (name === "faceX") {
+    hwState.faceX = v < -1 ? -1 : v > 1 ? 1 : v;
+  } else if (name === "faceY") {
+    hwState.faceY = v < -1 ? -1 : v > 1 ? 1 : v;
+  } else if (name === "faceRoll") {
+    hwState.faceRoll = v < -1 ? -1 : v > 1 ? 1 : v;
+  } else if (name === "faceSize") {
+    hwState.faceSize = v < 0 ? 0 : v > 1 ? 1 : v;
   }
 }
 
@@ -555,6 +586,34 @@ export function hwPointerY(): number {
 
 export function hwHasPointerBridge(): boolean {
   return hwState.hasPointer;
+}
+
+export function hwFaceReady(): boolean {
+  return hwState.faceReady;
+}
+
+export function hwFaceDetected(): boolean {
+  return hwState.faceDetected;
+}
+
+export function hwFaceX(): number {
+  return hwState.faceX;
+}
+
+export function hwFaceY(): number {
+  return hwState.faceY;
+}
+
+export function hwFaceRoll(): number {
+  return hwState.faceRoll;
+}
+
+export function hwFaceSize(): number {
+  return hwState.faceSize;
+}
+
+export function hwFaceRequest(enabled: boolean): boolean {
+  return hwCharRequest(enabled ? "face on" : "face off");
 }
 
 export function hwVibrate(ms: number, strength = 55): void {

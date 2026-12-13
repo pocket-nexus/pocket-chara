@@ -26,7 +26,6 @@ import {
   live2DTouchStart,
   live2DTouchStartScreen,
   setLive2DDrawerOpen,
-  setLive2DExplode,
   setLive2DMood,
   setLive2DOptions,
   setLive2DTab5PanelOpen,
@@ -43,6 +42,7 @@ import {
   hwCharApUrl,
   hwCharRequest,
   hwCharging,
+  hwFaceRequest,
   hwHour,
   hwMinute,
   hwVibrate,
@@ -62,8 +62,8 @@ export interface Live2DAppModel {
   charApUrl: string;
   mood: Live2DMood;
   theme: StageTheme;
-  explodeOn: boolean;
   imuEnabled: boolean;
+  faceEnabled: boolean;
   autoGaze: boolean;
   physicsLevel: number; // 0 = Soft, 1 = Balanced, 2 = Bouncy
   drawerOpen: boolean;
@@ -76,12 +76,14 @@ export interface Live2DAppModel {
 
 export function createInitialModel(device: DeviceKind): Live2DAppModel {
   bootLive2DTextures();
+  const defaultFace = device === "tab5";
   if (device === "stopwatch") {
     configureLive2DStage(428, 19, 42);
   } else {
     configureLive2DStage(360, 0, 8);
     setLive2DTab5PanelOpen(true);
   }
+  setLive2DOptions({ faceEnabled: defaultFace });
   return {
     device,
     charName: `${getActiveLive2DCharacterName()}`,
@@ -92,8 +94,8 @@ export function createInitialModel(device: DeviceKind): Live2DAppModel {
     charApUrl: "http://192.168.4.1",
     mood: "calm",
     theme: "midnight",
-    explodeOn: false,
     imuEnabled: true,
+    faceEnabled: defaultFace,
     autoGaze: true,
     physicsLevel: 1,
     drawerOpen: false,
@@ -194,14 +196,15 @@ export const cycleMood = tx((m: Live2DAppModel, dir: number) => {
   m.mood = moodFromCode(code);
 });
 
-export const toggleExplode = tx((m: Live2DAppModel) => {
-  m.explodeOn = !m.explodeOn;
-  setLive2DExplode(m.explodeOn);
-});
-
 export const toggleImu = tx((m: Live2DAppModel) => {
   m.imuEnabled = !m.imuEnabled;
   setLive2DOptions({ imuEnabled: m.imuEnabled });
+});
+
+export const toggleFaceTracking = tx((m: Live2DAppModel) => {
+  m.faceEnabled = !m.faceEnabled;
+  setLive2DOptions({ faceEnabled: m.faceEnabled });
+  hwFaceRequest(m.faceEnabled);
 });
 
 export const toggleAutoGaze = tx((m: Live2DAppModel) => {

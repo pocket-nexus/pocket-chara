@@ -11,7 +11,6 @@ import {
   live2DTouchStart,
   loadLive2DCharacterPack,
   resetLive2DEngine,
-  setLive2DExplode,
   setLive2DMood,
   setLive2DOptions,
   stepLive2DEngine,
@@ -151,11 +150,11 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
     expect(sleepySnap.rightEyeOpen).toBeLessThan(0.1);
   });
 
-  test("3-segment chained hair physics, breeze motion & Tab5 explode mode work cleanly", () => {
+  test("3-segment chained hair physics, breeze motion & Tab5 camera face-tracking work cleanly", () => {
     const textures = Object.fromEntries(
       MIKA_MESH_ORDER.map((k, i) => [MIKA_ART_MESHES[k].texture, i]),
     );
-    mountTest(tab5App, { viewport: { w: 640, h: 360 }, tickHz: 60, textures });
+    const app = mountTest(tab5App, { viewport: { w: 640, h: 360 }, tickHz: 60, textures });
     globalThis.ui.setMesh = () => {};
 
     // Sweep gaze rapidly left -> right + trigger breeze motion
@@ -166,15 +165,57 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
     }
     live2DTouchEnd();
     triggerLive2DMotion("breeze");
-    setLive2DExplode(true);
     setLive2DMood("shy");
     for (let i = 0; i < 30; i++) stepLive2DEngine(16.67);
 
     const snap = getLive2DStateSnapshot();
-    expect(snap.explode).toBeGreaterThan(0.7);
     expect(snap.mood).toBe("shy");
     expect(snap.blush).toBeGreaterThan(0.5);
+    expect(snap.faceEnabled).toBe(true);
     expect(Math.abs(snap.hairL2) + Math.abs(snap.hairB2)).toBeGreaterThan(0.05);
+
+    // Feed front-camera face detection via m5.sync bridge (user on right & slightly up, head tilted)
+    setLive2DOptions({ imuEnabled: false, autoGaze: false, faceEnabled: true });
+    const requests: string[] = [];
+    const hw: Record<string, number> = {
+      faceReady: 1,
+      faceDetected: 1,
+      faceX: 0.72,
+      faceY: -0.45,
+      faceRoll: 0.35,
+      faceSize: 0.32,
+    };
+    (globalThis as { m5?: unknown }).m5 = {
+      sync(setNum?: (name: string, val: number) => void) {
+        if (!setNum) return;
+        for (const k of Object.keys(hw)) setNum(k, hw[k]!);
+      },
+      request(cmd: string) {
+        requests.push(cmd);
+      },
+    };
+    try {
+      for (let i = 0; i < 40; i++) stepLive2DEngine(16.67);
+      const faceSnap = getLive2DStateSnapshot();
+      expect(faceSnap.faceTracking).toBe(true);
+      expect(faceSnap.eyeBallX).toBeGreaterThan(0.55);
+      expect(faceSnap.angleX).toBeGreaterThan(0.5);
+      expect(faceSnap.angleY).toBeLessThan(-0.2);
+
+      // Toggle Face button off -> sends "face off" request & stops face tracking
+      app.press("tab5-btn-face");
+      app.tick(2);
+      expect(requests).toContain("face off");
+      expect(getLive2DStateSnapshot().faceEnabled).toBe(false);
+
+      // Toggle Face button back on -> sends "face on"
+      app.press("tab5-btn-face");
+      app.tick(2);
+      expect(requests).toContain("face on");
+      expect(getLive2DStateSnapshot().faceEnabled).toBe(true);
+    } finally {
+      delete (globalThis as { m5?: unknown }).m5;
+    }
   });
 
   test("m5.sync raw pointer bridge and BMI270 IMU drive gaze, head, hair, and space-separated haptics", () => {
