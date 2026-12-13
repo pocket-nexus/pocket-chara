@@ -451,7 +451,7 @@ for (let i = 0; i < LAYER_COUNT; i++) {
 
 // Continuous Live2D parameters (Cubism-style continuous parameter rig)
 const rig = {
-  stagePx: 368,
+  stagePx: 376,
   stageOffsetX: 49,
   stageOffsetY: 64,
   drawerOpen: false,
@@ -661,8 +661,8 @@ export function restoreDefaultLive2DCharacter(rosterMeta?: { index?: number; cou
   loadLive2DCharacterPack(DEFAULT_MIKA_PACK, null, rosterMeta ?? { index: 0, count: activeCharCount });
 }
 
-export function configureLive2DStage(stagePx: number, offsetX = 19, offsetY = 42): void {
-  rig.stagePx = stagePx > 0 ? stagePx : 368;
+export function configureLive2DStage(stagePx: number, offsetX = 45, offsetY = 90): void {
+  rig.stagePx = stagePx > 0 ? stagePx : 376;
   rig.stageOffsetX = offsetX;
   rig.stageOffsetY = offsetY;
 }
@@ -840,7 +840,7 @@ export function setLive2DOptions(opts: {
  * Maps screen touch position relative to Mika's face center into smooth look targets.
  */
 function updateTouchAim(localX: number, localY: number): void {
-  const S = rig.stagePx > 0 ? rig.stagePx : 368;
+  const S = rig.stagePx > 0 ? rig.stagePx : 376;
   const nx = clamp(localX / S, 0, 1);
   const ny = clamp(localY / S, 0, 1);
 
@@ -1204,7 +1204,7 @@ function submitMeshes(): void {
         const rotX = bx * cosBZ - by * sinBZ;
         const rotY = (bx * sinBZ + by * cosBZ - by) * anchor;
         const nx = headCx + rotX + bodyShiftX * anchor;
-        const ny = anchor <= 0.01 ? 1.005 : ry + rotY + bodyYShift * anchor;
+        const ny = anchor <= 0.01 ? 1.0 : ry + rotY + bodyYShift * anchor;
         const base = 2 + i * 4;
         f32[base] = nx * S;
         f32[base + 1] = ny * S;
@@ -1303,7 +1303,8 @@ function submitMeshes(): void {
             const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
             if (localDy < -maxLift) localDy = -maxLift;
             f32[base] = px + localDx * cosZ - localDy * sinZ;
-            f32[base + 1] = py + localDx * sinZ + localDy * cosZ;
+            const fy = py + localDx * sinZ + localDy * cosZ;
+            f32[base + 1] = fy > S ? S : fy;
           }
         }
       } else if (sIdx === 0) {
@@ -1345,7 +1346,8 @@ function submitMeshes(): void {
             const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
             if (localDy < -maxLift) localDy = -maxLift;
             f32[base] = px + localDx * cosZ - localDy * sinZ;
-            f32[base + 1] = py + localDx * sinZ + localDy * cosZ;
+            const fy = py + localDx * sinZ + localDy * cosZ;
+            f32[base + 1] = fy > S ? S : fy;
           }
         }
       } else {
@@ -1385,7 +1387,8 @@ function submitMeshes(): void {
             const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
             if (localDy < -maxLift) localDy = -maxLift;
             f32[base] = px + localDx * cosZ - localDy * sinZ;
-            f32[base + 1] = py + localDx * sinZ + localDy * cosZ;
+            const fy = py + localDx * sinZ + localDy * cosZ;
+            f32[base + 1] = fy > S ? S : fy;
           }
         }
       }
