@@ -21,8 +21,10 @@
 
 static const char *TAG = "tab5_live2d";
 
-/* 88 KiB -> 32 rows per strip -> exact 16+16 50/50 split across dual PPA lanes! */
-#define TAB5_STRIP_BYTES (88U * 1024U)
+/* 64 KiB strip -> 48 rows at 640px wide -> exact 24+24 50/50 split across dual
+ * PPA lanes; ESP32-P4 PPA SRM performs hardware 2x bilinear upscale + 90° turn
+ * into the 1280x720 MIPI-DSI framebuffer in one DMA pass! */
+#define TAB5_STRIP_BYTES (64U * 1024U)
 #define TAB5_PPA_MASK_BYTES (32U * 1024U)
 #define TAB5_COPY_BACKLOG 12U
 #define TAB5_GUEST_HEAP (24U * 1024U * 1024U)
@@ -159,7 +161,7 @@ static void on_request(void *context, const m5_pocket_request *request) {
 }
 
 static void display_config(m5_pocket_display_config *display, uint32_t width,
-                           uint32_t height) {
+                           uint32_t height, uint32_t scale) {
   async_memcpy_handle_t copy = NULL;
   async_memcpy_config_t copy_config = ASYNC_MEMCPY_DEFAULT_CONFIG();
   copy_config.backlog = TAB5_COPY_BACKLOG;
@@ -184,7 +186,7 @@ static void display_config(m5_pocket_display_config *display, uint32_t width,
       .width = width,
       .height = height,
       .turned = true,
-      .scale = 1,
+      .scale = scale,
       .strip_rows = strip_rows,
       .row_alignment = quantum,
       .frame_buffer_budget = (size_t)width * 2U * strip_rows * 2U,
@@ -197,8 +199,9 @@ static void display_config(m5_pocket_display_config *display, uint32_t width,
   display->ppa_row_alignment = quantum;
   display->ppa_mask_budget = TAB5_PPA_MASK_BYTES;
   ESP_LOGI(TAG,
-           "picture %" PRIu32 "x%" PRIu32 " turned, strips of %" PRIu32 " rows",
-           width, height, strip_rows);
+           "picture %" PRIu32 "x%" PRIu32 " turned scale=%" PRIu32
+           "x, strips of %" PRIu32 " rows",
+           width, height, scale, strip_rows);
 }
 
 void app_main(void) {
@@ -215,9 +218,14 @@ void app_main(void) {
   assert(config.image->facts && config.image->facts->display);
   const uint32_t density = config.image->facts->display->raster_density;
   assert(density >= 1U);
-  board.unit = 1.0f / (float)density;
-  display_config(&config.display, config.image->logical_width * density,
-                 config.image->logical_height * density);
+  const uint32_t rw = config.image->logical_width * density;
+  const uint32_t rh = config.image->logical_height * density;
+  const uint32_t display_scale =
+      (rw > 0U && M5_TAB5_LCD_HEIGHT >= rw) ? (M5_TAB5_LCD_HEIGHT / rw) : 1U;
+  assert(rw * display_scale <= M5_TAB5_LCD_HEIGHT);
+  assert(rh * display_scale <= M5_TAB5_LCD_WIDTH);
+  board.unit = 1.0f / (float)(density * display_scale);
+  display_config(&config.display, rw, rh, display_scale);
   config.input.context = &board;
   config.input.touch = read_touch;
   config.heap_limit = TAB5_GUEST_HEAP;
