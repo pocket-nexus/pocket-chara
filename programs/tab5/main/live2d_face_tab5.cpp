@@ -11,7 +11,7 @@
  */
 #include "live2d_face_tab5.h"
 
-#include "driver/ledc.h"
+#include "esp_cam_sensor_xclk.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -38,8 +38,6 @@ static const char *TAG = "tab5_face";
 
 #define TAB5_CAM_XCLK_GPIO GPIO_NUM_36
 #define TAB5_CAM_XCLK_FREQ_HZ 24000000
-#define TAB5_CAM_XCLK_TIMER LEDC_TIMER_1
-#define TAB5_CAM_XCLK_CHANNEL LEDC_CHANNEL_2
 
 #define TAB5_CAM_BUF_COUNT 2
 #define TAB5_FACE_TARGET_W 320
@@ -69,32 +67,25 @@ static inline float clampf_val(float v, float lo, float hi) {
   return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static esp_err_t init_camera_xclk(void) {
-  ledc_timer_config_t timer_conf = {};
-  timer_conf.speed_mode = LEDC_LOW_SPEED_MODE;
-  timer_conf.duty_resolution = LEDC_TIMER_1_BIT;
-  timer_conf.timer_num = TAB5_CAM_XCLK_TIMER;
-  timer_conf.freq_hz = TAB5_CAM_XCLK_FREQ_HZ;
-  timer_conf.clk_cfg = LEDC_AUTO_CLK;
-  esp_err_t err = ledc_timer_config(&timer_conf);
-  if (err != ESP_OK) {
-    ESP_LOGE(TAG, "LEDC XCLK timer config failed: %s", esp_err_to_name(err));
-    return err;
-  }
+static esp_cam_sensor_xclk_handle_t s_xclk_handle = nullptr;
 
-  ledc_channel_config_t ch_conf = {};
-  ch_conf.gpio_num = TAB5_CAM_XCLK_GPIO;
-  ch_conf.speed_mode = LEDC_LOW_SPEED_MODE;
-  ch_conf.channel = TAB5_CAM_XCLK_CHANNEL;
-  ch_conf.timer_sel = TAB5_CAM_XCLK_TIMER;
-  ch_conf.duty = 1;
-  ch_conf.hpoint = 0;
-  ch_conf.sleep_mode = LEDC_SLEEP_MODE_KEEP_ALIVE;
-  err = ledc_channel_config(&ch_conf);
+static esp_err_t init_camera_xclk(void) {
+  esp_err_t err = esp_cam_sensor_xclk_allocate(
+      ESP_CAM_SENSOR_XCLK_ESP_CLOCK_ROUTER, &s_xclk_handle);
   if (err != ESP_OK) {
-    ESP_LOGE(TAG, "LEDC XCLK channel config failed: %s", esp_err_to_name(err));
+    ESP_LOGE(TAG, "xclk allocate failed: %s", esp_err_to_name(err));
     return err;
   }
+  esp_cam_sensor_xclk_config_t xclk_cfg = {};
+  xclk_cfg.esp_clock_router_cfg.xclk_pin = TAB5_CAM_XCLK_GPIO;
+  xclk_cfg.esp_clock_router_cfg.xclk_freq_hz = TAB5_CAM_XCLK_FREQ_HZ;
+  err = esp_cam_sensor_xclk_start(s_xclk_handle, &xclk_cfg);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "xclk start (GPIO36 @ 24MHz) failed: %s", esp_err_to_name(err));
+    return err;
+  }
+  ESP_LOGI(TAG, "XCLK started on GPIO%d @ %d Hz via clock router",
+           (int)TAB5_CAM_XCLK_GPIO, TAB5_CAM_XCLK_FREQ_HZ);
   return ESP_OK;
 }
 
