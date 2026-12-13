@@ -1,0 +1,78 @@
+{
+  "images/pocketjs_hair_back.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_body.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_head_base.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_blush.png": {
+    "psm": 3,
+    "linear": false
+  },
+  "images/pocketjs_eye_sclera.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_eye_iris.png": {
+    "psm": 3,
+    "linear": false
+  },
+  "images/pocketjs_eye_lash.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_mouth_calm.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_hair_left.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_hair_right.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_hair_front.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_accessory.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_eyes_happy.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_eyes_blink.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_mouth_happy.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_mouth_surprised.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/pocketjs_mouth_shy.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/particle_heart.png": {
+    "psm": 2,
+    "linear": false
+  },
+  "images/particle_star.png": {
+    "psm": 2,
+    "linear": false
+  }
+}

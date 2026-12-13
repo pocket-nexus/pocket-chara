@@ -565,8 +565,16 @@ def _make_sclera_iris_lash_semantic(
             for x in range(sock_x0, sock_x1 + 1):
                 if not sclera_dil[y][x]:
                     continue
-                # Must differ from `eyes_no_iris` AND sit on white sclera (not dark upper eyelash!)
+                # Must differ from `eyes_no_iris`, sit on white sclera (not dark upper eyelash),
+                # and NOT be pale low-saturation upper-lid sclera shadow on the outer flanks!
                 if diff_mn[y][x] >= 18.0 and lum_n[y][x] >= 128.0:
+                    mr, mg, mb = mp[x, y]
+                    lm = 0.299 * mr + 0.587 * mg + 0.114 * mb
+                    mxm = max(mr, mg, mb)
+                    mnm = min(mr, mg, mb)
+                    sm = (mxm - mnm) / max(1.0, float(mxm))
+                    if lm > 158.0 and sm < 0.18:
+                        continue
                     iris_seed[y][x] = True
 
         # Pick largest connected iris component (removes any JPEG compression speck outside iris)
