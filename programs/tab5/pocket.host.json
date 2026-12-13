@@ -6,12 +6,12 @@
   "cadences": [60],
   "display": {
     "logicalViewports": [[640, 360]],
-    "presentations": ["integer-fit"],
+    "presentations": ["native"],
     "rasterDensity": 1,
     "animation": "repaint"
   },
   "panel": {
-    "primary": [1280, 720]
+    "primary": [640, 360]
   },
   "capabilities": ["input.touch", "text.glyphs.baked"],
   "input": {

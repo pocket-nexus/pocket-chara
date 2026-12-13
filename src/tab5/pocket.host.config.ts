@@ -9,7 +9,7 @@ export default defineHostConfig({
     entry: "main.tsx",
     output: "tab5-live2d",
     framework: "solid",
-    viewport: { fixed: { logical: [640, 360], presentation: "integer-fit" } },
+    viewport: { fixed: { logical: [640, 360], presentation: "native" } },
     features: ["input.touch", "text.glyphs.baked"],
     fonts: {
       regular: "fonts/Montserrat-Medium.ttf",
