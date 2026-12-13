@@ -411,8 +411,8 @@ def build_occluded_pruned_grid_mesh(
 ) -> dict:
     """
     Row-hugged silhouette grid with per-triangle empty-air pruning and optional
-    per-triangle foreground occlusion pruning (emitting `fullIndices` for Layer
-    Explode mode while keeping normal-mode `indices` hollow behind the face/body).
+    per-triangle foreground occlusion pruning (retaining optional `fullIndices`
+    for `.l2d.pak` v1 backward compatibility while normal rendering uses `indices`).
     """
     base = build_silhouette_strip_mesh(
         im_rgba, stage_box, cols, rows, pad_frac=pad_frac, x_splits=x_splits, y_splits=y_splits
@@ -443,7 +443,7 @@ def build_occluded_pruned_grid_mesh(
     if not vis_tris:
         vis_tris = list(full_tris)
 
-    # Compact unused vertices (based on full_tris so normal & explode share vertex table)
+    # Compact unused vertices (preserving shared vertex table when optional fullIndices is kept)
     used = sorted(set(full_tris))
     remap = {old: new for new, old in enumerate(used)}
     compact_verts = [verts[i] for i in used]

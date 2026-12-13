@@ -5,7 +5,7 @@ description: Create, visually QA, bake, preview, and push custom anime humanoid 
 
 # Live2D Character Maker (M5Stack StopWatch & Tab5)
 
-Turn any anime humanoid concept (text prompt **or** an existing anime portrait/OC) into a self-contained `.l2d.pak` (~300 KiB @1x for StopWatch, ~1.2 MiB @2x for Tab5), visually verify every layer, preview it in the QuickJS-Oxide WASM simulator, and push it directly to M5Stack hardware.
+Turn any anime humanoid concept (text prompt **or** an existing anime portrait/OC/sticker sheet) into a self-contained `.l2d.pak` (**~279 KiB @1x** all-`PSM_4444` for StopWatch at **25.6–26.7 FPS**, **~1.1 MiB @2x** for Tab5 at **16–19.4 FPS** with live face tracking), visually verify every layer, preview it in the QuickJS-Oxide WASM simulator, and push it directly to M5Stack hardware.
 
 > **Scope**: Anime humanoid bust-up portraits (girls, boys, chibi, short/long hair, optional headwear/ears/glasses/hairpins). Users supply their own `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) for Nano Banana 3 layer generation/decomposition.
 
@@ -28,7 +28,7 @@ Ask the user (or infer from their request) the character's hair style/color, eye
 Generate the master portrait first (`--master-only`) so the user can approve the design before spending calls on layer decomposition:
 
 ```sh
-GEMINI_API_KEY="$GEMINI_API_KEY" node tools/nano-banana-decompose.mjs \
+GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
   --name <slug> \
   --prompt "<detailed anime bust-up description>" \
   --chroma auto \
@@ -38,11 +38,11 @@ GEMINI_API_KEY="$GEMINI_API_KEY" node tools/nano-banana-decompose.mjs \
 - `--chroma auto` automatically picks `#FF00FF` magenta when the prompt mentions green/emerald/mint/teal/miku hues so green hair/eyes never collide with green screen.
 
 ### Option B: Existing Anime Portrait / OC (`--master`)
-If the user provides an image path:
-- If it is NOT a centered 1:1 front-facing bust on a flat solid chromakey background, pass `--normalize-master`:
+If the user provides an image path (or extracts a hero image from a sticker/expression zip):
+- If it is NOT a centered 1:1 front-facing bust on a flat solid chromakey background (e.g. full-body, off-center pose, angled torso, or patterned background), pass `--normalize-master`:
 
 ```sh
-GEMINI_API_KEY="$GEMINI_API_KEY" node tools/nano-banana-decompose.mjs \
+GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
   --name <slug> \
   --master /path/to/portrait.png \
   --normalize-master \
@@ -50,16 +50,18 @@ GEMINI_API_KEY="$GEMINI_API_KEY" node tools/nano-banana-decompose.mjs \
   --master-only
 ```
 
-**Checkpoint**: Open/inspect `assets/raw/<slug>/<slug>_master.png` and confirm with the user that the portrait looks great (front-facing, symmetrical, head & shoulders centered with clean margins, no cropped chin/forehead). Re-run if needed.
+**Checkpoint**: Open/inspect `assets/raw/<slug>/<slug>_master.png` and confirm with the user that the portrait looks great:
+- Front-facing, symmetrical head & shoulders centered with clean left/right/top margins (no cropped chin/forehead/ears).
+- Torso (`body`) and back hair (`hair_back`) extend cleanly all the way to the **bottom edge (`y = 1.0`)** so the StopWatch `376×376` bottom-flush round stage has zero black bar at the bottom. Re-run if needed.
 
 ---
 
 ## Step 2 — Parallel Layer Decomposition + Auto-Rig Detection
 
-Run parallel decomposition (4 concurrent requests, ~20–30s total) with `--detect-rig` to generate structural layers (`hair_back`, `body`, `head_base`, `hair_front`, `hair_sides`, `accessory`), semantic eye layers (`eyes_no_iris`, `eyes_closed`), `expr_happy`, and normalized anchors into `assets/raw/<slug>/<slug>_rig.json`:
+Run parallel decomposition (4 concurrent requests, ~20–30s total) with `--detect-rig` to generate structural layers (`hair_back`, `body`, `head_base`, `hair_front`, `hair_sides`, `accessory`), Nano Banana semantic eye layers (`eyes_no_iris`, `eyes_closed` — no brittle manual pixel eye splitting needed), `expr_happy`, and normalized anchors into `assets/raw/<slug>/<slug>_rig.json`:
 
 ```sh
-GEMINI_API_KEY="$GEMINI_API_KEY" node tools/nano-banana-decompose.mjs \
+GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
   --name <slug> \
   --chroma auto \
   --detect-rig \
@@ -74,10 +76,10 @@ Optional flags for non-default anime silhouettes:
 
 ## Step 3 — Bake ArtMeshes & Pack `.l2d.pak`
 
-Run the baker to chromakey, extract color-agnostic eyes (`eyeSclera` / `eyeIris` / `eyeLash`) and expressions, prune invisible triangles, and emit both StopWatch (`@1x`) and Tab5 (`@2x`) `.l2d.pak` binaries plus QA previews:
+Run the baker to chromakey, extract color-agnostic eyes (`eyeSclera` / `eyeIris` / `eyeLash`) and expressions, prune invisible/occluded triangles (~91 verts / ~62 tris), encode all-`PSM_4444` SWAR textures, and emit both StopWatch (`@1x`) and Tab5 (`@2x`) `.l2d.pak` binaries plus QA previews:
 
 ```sh
-python3 tools/bake-live2d-mesh.py \
+bun run bake:character -- \
   --raw-dir assets/raw/<slug> \
   --name <slug> \
   --display-name "<Display Name>" \
@@ -87,8 +89,8 @@ python3 tools/bake-live2d-mesh.py \
 ```
 
 Outputs in `assets/characters/<slug>/`:
-- `<slug>-stopwatch.l2d.pak` (~250–350 KiB @1x)
-- `<slug>-tab5.l2d.pak` (~1.0–1.3 MiB @2x)
+- `<slug>-stopwatch.l2d.pak` (~279 KiB @1x)
+- `<slug>-tab5.l2d.pak` (~1.1 MiB @2x)
 - `character.json` (rig anchors + vertex/triangle/fillrate metrics)
 - `preview_layers_grid.png` (4×3 checkerboard contact sheet of all 12 layers)
 - `preview_mesh_wireframe.png` (left: composite, right: ArtMesh triangles + green head ellipse + yellow neck pivot line)
@@ -108,6 +110,7 @@ Check every item and apply the targeted fix when needed:
 | `eyeIris` missing half the iris or grabbing eyebrows | `eyeBox` slightly shifted or too tall | Adjust `eyeBox: [x0, y0, x1, y1]` in `assets/raw/<slug>/<slug>_rig.json` and re-bake (no API calls needed!) |
 | Green head ellipse or yellow neck line misaligned in `preview_mesh_wireframe.png` | Auto-estimated `headCx/headCy/headRx/headRy/neckY` off for chibi/tall proportions | Edit `assets/raw/<slug>/<slug>_rig.json` and re-bake (instant, <2s) |
 | Rigid hat/glasses bending like cat ears | Wrong `accStyle` | Re-bake with `--acc-style hat_rigid` or `--acc-style glasses` or `--acc-style hairpin` |
+| Bottom torso cut off above `y = 1.0` | Master portrait framed too high, causing a bottom black strip on StopWatch | Re-run `--normalize-master` ensuring shoulders/chest extend flush to the bottom edge (`y = 1.0`) |
 | Active screen area > 220% in `character.json` | Overly wide hair/accessory bounding box | Check `preview_layers_grid.png` for stray floating dust pixels on a layer and re-roll or crop |
 
 ### `rig.json` Reference Schema (`assets/raw/<slug>/<slug>_rig.json`)
@@ -143,9 +146,9 @@ bun run sim
 ```
 
 Verify:
-1. Eyes track cursor cleanly across all four corners without exposing skin behind the iris.
-2. All 6 expressions (`Normal`, `Happy`, `Wink`, `Shy`, `Surprised`, `Sleepy`) look crisp.
-3. Explode mode fans layers cleanly without floating garbage pixels.
+1. Eyes track cursor cleanly across all four corners without exposing skin behind the iris, and head/neck stay locked without seam gaps.
+2. All 6 expressions (`Normal`, `Happy`, `Wink`, `Shy`, `Surprised`, `Sleepy`) look crisp, including independent single-eye `Wink` closed-lash rendering and natural blinking.
+3. On the StopWatch 466×466 circular preview, the bottom hem sits flush against the round bezel with zero bottom black strip and top hair/ears clear the time pill.
 
 ---
 

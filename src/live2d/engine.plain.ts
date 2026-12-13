@@ -1043,7 +1043,7 @@ function submitMeshes(): void {
   const neckDy =
     neckRelY * (cosBZ - 1.0) * neckAnchorW + bodyYShift * neckAnchorW + rig.bounceY * 0.55;
 
-  // Cubism 5x5 Master Head Warp Deformer: project 25 control points once/frame,
+  // Cubism 3x3 Master Head Warp Deformer: project 9 control points once/frame,
   // pinned strictly to the neck joint under yaw, pitch, AND roll!
   const yaw = ax * 0.36;   // ~±21° horizontal head turn
   const pitch = ay * 0.26; // ~±15° vertical head tilt
@@ -1672,7 +1672,7 @@ function submitMeshes(): void {
       );
       slot.cleared = false;
     } else {
-      ui.setMesh(slot.nodeId, tex, slot.usingFull && slot.fullBytes ? slot.fullBytes : slot.bytes);
+      ui.setMesh(slot.nodeId, tex, slot.bytes);
       slot.cleared = false;
     }
 
