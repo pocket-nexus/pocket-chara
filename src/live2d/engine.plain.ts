@@ -64,6 +64,7 @@ import {
 
 export type Live2DMood = "calm" | "happy" | "wink" | "shy" | "surprised" | "sleepy";
 export type Live2DMotion = "none" | "nod" | "tilt" | "breeze" | "bounce";
+export type Live2DTrackingMode = "off" | "imu" | "face";
 
 const MOOD_LIST: readonly Live2DMood[] = [
   "calm",
@@ -819,16 +820,34 @@ export function triggerLive2DMotion(motion: Live2DMotion): void {
 }
 
 export function setLive2DOptions(opts: {
+  trackingMode?: Live2DTrackingMode;
   imuEnabled?: boolean;
   faceEnabled?: boolean;
   autoGaze?: boolean;
   physicsStrength?: number;
 }): void {
-  if (opts.imuEnabled !== undefined) rig.imuEnabled = opts.imuEnabled;
-  if (opts.faceEnabled !== undefined) {
-    rig.faceEnabled = opts.faceEnabled;
-    if (!opts.faceEnabled) {
+  if (opts.trackingMode !== undefined) {
+    rig.imuEnabled = opts.trackingMode === "imu";
+    rig.faceEnabled = opts.trackingMode === "face";
+    if (!rig.faceEnabled) {
       rig.faceHoldTimer = 0;
+    }
+  } else {
+    // Enforce strict mutual exclusion: IMU and Face tracking never coexist
+    if (opts.faceEnabled !== undefined) {
+      rig.faceEnabled = opts.faceEnabled;
+      if (opts.faceEnabled) {
+        rig.imuEnabled = false;
+      } else {
+        rig.faceHoldTimer = 0;
+      }
+    }
+    if (opts.imuEnabled !== undefined) {
+      rig.imuEnabled = opts.imuEnabled;
+      if (opts.imuEnabled) {
+        rig.faceEnabled = false;
+        rig.faceHoldTimer = 0;
+      }
     }
   }
   if (opts.autoGaze !== undefined) rig.autoGaze = opts.autoGaze;

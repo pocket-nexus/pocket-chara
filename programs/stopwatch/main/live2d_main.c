@@ -31,9 +31,33 @@ static bool wait_refresh(void *context, uint32_t timeout_ms,
                                            &out->period_us);
 }
 
+#define SW_BTN_A 0x0100u     /* BTN.LTRIGGER: Left button -> cycle expression */
+#define SW_BTN_B 0x0200u     /* BTN.RTRIGGER: Right button -> cycle background */
+#define SW_BTN_CHORD 0x0001u /* BTN.SELECT: Left+Right chord -> switch character */
+
+/* Hardware A+B chord arbiter:
+ *   - Pressing A + B together immediately emits SW_BTN_CHORD (once per press)
+ *     and suppresses single-button triggers until both keys are released.
+ *   - Releasing a single A or B tap (without chord) emits SW_BTN_A or SW_BTN_B. */
 static uint32_t buttons(void *context) {
   (void)context;
-  return stopwatch_services_buttons();
+  static uint32_t s_prev_raw = 0;
+  static bool s_chord_latched = false;
+  const uint32_t raw = stopwatch_services_buttons() & (SW_BTN_A | SW_BTN_B);
+  uint32_t out = 0;
+  if (raw == (SW_BTN_A | SW_BTN_B)) {
+    if (!s_chord_latched) {
+      s_chord_latched = true;
+      out = SW_BTN_CHORD;
+    }
+  } else if (raw == 0) {
+    if (!s_chord_latched && s_prev_raw != 0) {
+      out = s_prev_raw;
+    }
+    s_chord_latched = false;
+  }
+  s_prev_raw = raw;
+  return out;
 }
 
 static bool touch_read(float *x, float *y) {
@@ -154,7 +178,7 @@ void app_main(void) {
   config.heap_limit = 12 * 1024 * 1024;
   config.js_heap_limit = 6 * 1024 * 1024;
   config.js_prefer_psram = true;
-  config.js_texture_budget = 1024 * 1024;
+  config.js_texture_budget = 4 * 1024 * 1024;
   config.js_gc_growth = 512 * 1024;
   config.js_stack_limit = 96 * 1024;
   config.task_stack_bytes = 128 * 1024;

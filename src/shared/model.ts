@@ -33,6 +33,7 @@ import {
   triggerLive2DMotion,
   type Live2DMood,
   type Live2DMotion,
+  type Live2DTrackingMode,
 } from "../live2d/engine.plain";
 import {
   bootLive2DTextures,
@@ -45,12 +46,14 @@ import {
   hwFaceRequest,
   hwHour,
   hwMinute,
+  hwTone,
   hwVibrate,
   syncHardwareSensors,
 } from "./pak_bridge.plain";
 
 export type DeviceKind = "stopwatch" | "tab5";
-export type StageTheme = "midnight" | "sakura" | "ocean";
+export type StageTheme = "tech" | "sakura" | "classroom" | "midnight";
+export type TrackingMode = Live2DTrackingMode;
 
 export interface Live2DAppModel {
   device: DeviceKind;
@@ -62,9 +65,7 @@ export interface Live2DAppModel {
   charApUrl: string;
   mood: Live2DMood;
   theme: StageTheme;
-  imuEnabled: boolean;
-  faceEnabled: boolean;
-  autoGaze: boolean;
+  trackingMode: TrackingMode;
   physicsLevel: number; // 0 = Soft, 1 = Balanced, 2 = Bouncy
   drawerOpen: boolean;
   panelCollapsed: boolean;
@@ -76,14 +77,14 @@ export interface Live2DAppModel {
 
 export function createInitialModel(device: DeviceKind): Live2DAppModel {
   bootLive2DTextures();
-  const defaultFace = device === "tab5";
+  const defaultTracking: TrackingMode = device === "tab5" ? "face" : "imu";
   if (device === "stopwatch") {
     configureLive2DStage(376, 45, 90);
   } else {
     configureLive2DStage(360, 0, 8);
     setLive2DTab5PanelOpen(true);
   }
-  setLive2DOptions({ faceEnabled: defaultFace });
+  setLive2DOptions({ trackingMode: defaultTracking });
   return {
     device,
     charName: `${getActiveLive2DCharacterName()}`,
@@ -93,10 +94,8 @@ export function createInitialModel(device: DeviceKind): Live2DAppModel {
     charApSsid: "",
     charApUrl: "http://192.168.4.1",
     mood: "calm",
-    theme: "midnight",
-    imuEnabled: true,
-    faceEnabled: defaultFace,
-    autoGaze: true,
+    theme: "tech",
+    trackingMode: defaultTracking,
     physicsLevel: 1,
     drawerOpen: false,
     panelCollapsed: false,
@@ -105,6 +104,19 @@ export function createInitialModel(device: DeviceKind): Live2DAppModel {
     batteryPct: 92,
     charging: false,
   };
+}
+
+export function themeLabel(theme: StageTheme): string {
+  if (theme === "tech") return "Tech";
+  if (theme === "sakura") return "Sakura";
+  if (theme === "classroom") return "Class";
+  return "Black";
+}
+
+export function trackingLabel(mode: TrackingMode): string {
+  if (mode === "face") return "Face";
+  if (mode === "imu") return "IMU";
+  return "Off";
 }
 
 export function moodFromCode(code: number): Live2DMood {
@@ -196,20 +208,27 @@ export const cycleMood = tx((m: Live2DAppModel, dir: number) => {
   m.mood = moodFromCode(code);
 });
 
-export const toggleImu = tx((m: Live2DAppModel) => {
-  m.imuEnabled = !m.imuEnabled;
-  setLive2DOptions({ imuEnabled: m.imuEnabled });
+export const setTrackingMode = tx((m: Live2DAppModel, mode: TrackingMode) => {
+  const next: TrackingMode = m.device === "stopwatch" && mode === "face" ? "imu" : mode;
+  m.trackingMode = next;
+  setLive2DOptions({ trackingMode: next });
+  if (m.device === "tab5") {
+    hwFaceRequest(next === "face");
+  }
 });
 
-export const toggleFaceTracking = tx((m: Live2DAppModel) => {
-  m.faceEnabled = !m.faceEnabled;
-  setLive2DOptions({ faceEnabled: m.faceEnabled });
-  hwFaceRequest(m.faceEnabled);
-});
-
-export const toggleAutoGaze = tx((m: Live2DAppModel) => {
-  m.autoGaze = !m.autoGaze;
-  setLive2DOptions({ autoGaze: m.autoGaze });
+export const cycleTrackingMode = tx((m: Live2DAppModel) => {
+  let next: TrackingMode;
+  if (m.device === "tab5") {
+    next = m.trackingMode === "face" ? "imu" : m.trackingMode === "imu" ? "off" : "face";
+  } else {
+    next = m.trackingMode === "imu" ? "off" : "imu";
+  }
+  m.trackingMode = next;
+  setLive2DOptions({ trackingMode: next });
+  if (m.device === "tab5") {
+    hwFaceRequest(next === "face");
+  }
 });
 
 export const cyclePhysics = tx((m: Live2DAppModel) => {
@@ -219,10 +238,16 @@ export const cyclePhysics = tx((m: Live2DAppModel) => {
   setLive2DOptions({ physicsStrength: strength });
 });
 
+export const selectTheme = tx((m: Live2DAppModel, theme: StageTheme) => {
+  m.theme = theme;
+});
+
 export const cycleTheme = tx((m: Live2DAppModel) => {
-  if (m.theme === "midnight") m.theme = "sakura";
-  else if (m.theme === "sakura") m.theme = "ocean";
-  else m.theme = "midnight";
+  if (m.theme === "tech") m.theme = "sakura";
+  else if (m.theme === "sakura") m.theme = "classroom";
+  else if (m.theme === "classroom") m.theme = "midnight";
+  else m.theme = "tech";
+  hwVibrate(12, 36);
 });
 
 export const toggleDrawer = tx((m: Live2DAppModel) => {

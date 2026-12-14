@@ -148,6 +148,48 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
     const sleepySnap = getLive2DStateSnapshot();
     expect(sleepySnap.leftEyeOpen).toBeLessThan(0.1);
     expect(sleepySnap.rightEyeOpen).toBeLessThan(0.1);
+
+    // StopWatch top bar shows live battery (not expression), Button B cycles scenic backgrounds,
+    // A+B chord (SELECT) switches character, and Gaze toggle is removed (always on)
+    const requests: string[] = [];
+    (globalThis as { m5?: unknown }).m5 = {
+      sync() {},
+      request(name: string, text?: string) {
+        requests.push(`${name}:${text ?? ""}`);
+      },
+    };
+    const sw = mountTest(stopwatchApp, { viewport: { w: 466, h: 466 }, tickHz: 60, textures });
+    globalThis.ui.setMesh = () => {};
+    expect(sw.text()).toContain("92%");
+    expect(sw.text()).not.toContain("Normal");
+    expect(sw.model().theme).toBe("tech");
+    sw.button("B");
+    sw.tick(1);
+    expect(sw.model().theme).toBe("sakura");
+    sw.button("B");
+    sw.tick(1);
+    expect(sw.model().theme).toBe("classroom");
+    sw.button("B");
+    sw.tick(1);
+    expect(sw.model().theme).toBe("midnight");
+    sw.button("B");
+    sw.tick(1);
+    expect(sw.model().theme).toBe("tech");
+    sw.button("SELECT");
+    sw.tick(1);
+    expect(requests.some((r) => r === "char:next" || r === "char next:")).toBe(true);
+    sw.press("sw-topbar");
+    sw.tick(1);
+    expect(sw.text()).toContain("BG: Tech");
+    expect(sw.text()).toContain("IMU: On");
+    expect(sw.text()).not.toContain("Gaze:");
+    sw.press("sw-btn-bg");
+    sw.tick(1);
+    expect(sw.text()).toContain("BG: Sakura");
+    sw.press("sw-btn-track");
+    sw.tick(1);
+    expect(sw.text()).toContain("IMU: Off");
+    delete (globalThis as { m5?: unknown }).m5;
   });
 
   test("3-segment chained hair physics, breeze motion & Tab5 camera face-tracking work cleanly", () => {
@@ -202,17 +244,34 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
       expect(faceSnap.angleX).toBeGreaterThan(0.5);
       expect(faceSnap.angleY).toBeLessThan(-0.2);
 
-      // Toggle Face button off -> sends "face off" request & stops face tracking
-      app.press("tab5-btn-face");
+      // Switch tracking mode to IMU -> strictly mutually exclusive (sends "face off" & disables face)
+      app.press("tab5-track-imu");
       app.tick(2);
       expect(requests).toContain("face off");
       expect(getLive2DStateSnapshot().faceEnabled).toBe(false);
 
-      // Toggle Face button back on -> sends "face on"
-      app.press("tab5-btn-face");
+      // Switch tracking mode to Off -> neither IMU nor Face active
+      app.press("tab5-track-off");
+      app.tick(2);
+      expect(getLive2DStateSnapshot().faceEnabled).toBe(false);
+
+      // Switch tracking mode back to Face -> sends "face on"
+      app.press("tab5-track-face");
       app.tick(2);
       expect(requests).toContain("face on");
       expect(getLive2DStateSnapshot().faceEnabled).toBe(true);
+
+      // Cycle Tab5 scenic backgrounds (Tech -> Sakura -> Class -> Black)
+      expect(app.text()).toContain("BG: Tech");
+      app.press("tab5-btn-bg");
+      app.tick(1);
+      expect(app.text()).toContain("BG: Sakura");
+      app.press("tab5-btn-bg");
+      app.tick(1);
+      expect(app.text()).toContain("BG: Class");
+      app.press("tab5-btn-bg");
+      app.tick(1);
+      expect(app.text()).toContain("BG: Black");
     } finally {
       delete (globalThis as { m5?: unknown }).m5;
     }

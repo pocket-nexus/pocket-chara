@@ -7,7 +7,7 @@
  *   - Right 280x360: clean Expression (6), Motion (4), and Rig/IMU controls
  */
 
-import { Show, Text, View, defineApp, type Focus, type GestureEvent, type Sub } from "perceus-ui";
+import { Image, Show, Text, View, defineApp, type Focus, type GestureEvent, type Sub } from "perceus-ui";
 import { Live2DStage } from "../shared/Live2DStage";
 import {
   createInitialModel,
@@ -16,6 +16,7 @@ import {
   cycleTheme,
   playMotion,
   selectMood,
+  setTrackingMode,
   stageQuickTap,
   stageTouchEnd,
   stageTouchMoveScreen,
@@ -23,8 +24,7 @@ import {
   stepAppFrame,
   switchCharacter,
   syncClockBattery,
-  toggleFaceTracking,
-  toggleImu,
+  themeLabel,
   toggleTab5Panel,
   type Live2DAppModel,
 } from "../shared/model";
@@ -37,27 +37,31 @@ function subscriptions(m: Focus<Live2DAppModel>, sub: Sub) {
   sub.frame((_nowMs, dtMs) => stepAppFrame(m, dtMs));
   sub.every(1000, () => syncClockBattery(m));
   sub.button("A", () => cycleMood(m, 1));
-  sub.button("B", () => toggleImu(m));
+  sub.button("B", () => cycleTheme(m));
+  sub.button("SELECT", () => switchCharacter(m, 1));
 }
 
 function Tab5Live2DView(m: Focus<Live2DAppModel>) {
   const stageBg =
-    m.theme === "sakura"
-      ? "absolute left-0 top-0 h-[360px] bg-[#1F1325] overflow-hidden"
-      : m.theme === "ocean"
-        ? "absolute left-0 top-0 h-[360px] bg-[#0B1726] overflow-hidden"
-        : "absolute left-0 top-0 h-[360px] bg-[#0B0D18] overflow-hidden";
+    m.theme === "midnight"
+      ? "absolute left-0 top-0 h-[360px] bg-[#0B0D18] overflow-hidden"
+      : "absolute left-0 top-0 h-[360px] overflow-hidden";
   const stageWidth = m.panelCollapsed ? 640 : 360;
   const stageOffsetX = m.panelCollapsed ? 140 : 0;
 
   const physLabel = m.physicsLevel === 0 ? "Soft" : m.physicsLevel === 2 ? "Bouncy" : "Balanced";
-  const themeLabel = m.theme === "sakura" ? "Sakura" : m.theme === "ocean" ? "Ocean" : "Midnight";
+  const bgLabel = themeLabel(m.theme);
   const charMeta =
     m.charCount > 1 ? `Character ${m.charIndex + 1} / ${m.charCount}` : "Live2D Rig Viewer";
 
+  const rootClass =
+    m.theme === "midnight"
+      ? "w-[640px] h-[360px] bg-[#0B0D18] relative overflow-hidden"
+      : "w-[640px] h-[360px] relative overflow-hidden";
+
   return (
     <View
-      class="w-[640px] h-[360px] bg-[#0B0D18] relative overflow-hidden"
+      class={rootClass}
       debugName="tab5-live2d-root"
     >
       {/* Interactive Finger-Follow Live2D ArtMesh Stage (centers at x=140 when menu collapses) */}
@@ -70,6 +74,27 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
         onPanMove={(e: GestureEvent) => stageTouchMoveScreen(e.x, e.y)}
         onPanEnd={() => stageTouchEnd()}
       >
+        <Show when={m.theme === "tech"}>
+          <Image
+            class="absolute left-0 top-0 w-[640px] h-[360px]"
+            style={{ hitPass: 1 }}
+            src="images/bg_tech.png"
+          />
+        </Show>
+        <Show when={m.theme === "sakura"}>
+          <Image
+            class="absolute left-0 top-0 w-[640px] h-[360px]"
+            style={{ hitPass: 1 }}
+            src="images/bg_sakura.png"
+          />
+        </Show>
+        <Show when={m.theme === "classroom"}>
+          <Image
+            class="absolute left-0 top-0 w-[640px] h-[360px]"
+            style={{ hitPass: 1 }}
+            src="images/bg_classroom.png"
+          />
+        </Show>
         <Live2DStage
           m={m}
           stageSize={360}
@@ -238,34 +263,41 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
           </View>
         </View>
 
-        {/* Rig & Sensor Controls */}
+        {/* Rig & Sensor Controls (Tracking is mutually exclusive: Off / IMU / Face) */}
         <View class="w-[248px] flex flex-col gap-1.5">
           <View class="w-[248px] h-[32px] flex flex-row justify-between">
             <View
               class={
-                m.imuEnabled
-                  ? "w-[121px] h-[32px] rounded-[9px] bg-[#2D7A5E] flex items-center justify-center"
-                  : "w-[121px] h-[32px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+                m.trackingMode === "off"
+                  ? "w-[80px] h-[32px] rounded-[9px] bg-[#475569] flex items-center justify-center"
+                  : "w-[80px] h-[32px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               }
-              debugName="tab5-btn-imu"
-              onPress={() => toggleImu(m)}
+              debugName="tab5-track-off"
+              onPress={() => setTrackingMode(m, "off")}
             >
-              <Text class="text-xs font-bold text-white">
-                {m.imuEnabled ? "IMU: On" : "IMU: Off"}
-              </Text>
+              <Text class="text-xs font-bold text-white">Off</Text>
             </View>
             <View
               class={
-                m.faceEnabled
-                  ? "w-[121px] h-[32px] rounded-[9px] bg-[#5B6CFF] flex items-center justify-center"
-                  : "w-[121px] h-[32px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+                m.trackingMode === "imu"
+                  ? "w-[80px] h-[32px] rounded-[9px] bg-[#2D7A5E] flex items-center justify-center"
+                  : "w-[80px] h-[32px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               }
-              debugName="tab5-btn-face"
-              onPress={() => toggleFaceTracking(m)}
+              debugName="tab5-track-imu"
+              onPress={() => setTrackingMode(m, "imu")}
             >
-              <Text class="text-xs font-bold text-white">
-                {m.faceEnabled ? "Face: On" : "Face: Off"}
-              </Text>
+              <Text class="text-xs font-bold text-white">IMU</Text>
+            </View>
+            <View
+              class={
+                m.trackingMode === "face"
+                  ? "w-[80px] h-[32px] rounded-[9px] bg-[#5B6CFF] flex items-center justify-center"
+                  : "w-[80px] h-[32px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+              }
+              debugName="tab5-track-face"
+              onPress={() => setTrackingMode(m, "face")}
+            >
+              <Text class="text-xs font-bold text-white">Face</Text>
             </View>
           </View>
 
@@ -278,9 +310,10 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
             </View>
             <View
               class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+              debugName="tab5-btn-bg"
               onPress={() => cycleTheme(m)}
             >
-              <Text class="text-xs font-bold text-[#DCE4FF]">{`Scene: ${themeLabel}`}</Text>
+              <Text class="text-xs font-bold text-[#DCE4FF]">{`BG: ${bgLabel}`}</Text>
             </View>
           </View>
         </View>

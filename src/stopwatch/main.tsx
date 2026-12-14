@@ -43,5 +43,8 @@ mount(() => (
     <Image class="w-[128px] h-[64px]" src="images/mika_blush.png" />
     <Image class="w-[32px] h-[32px]" src="images/particle_heart.png" />
     <Image class="w-[32px] h-[32px]" src="images/particle_star.png" />
+    <Image class="w-[512px] h-[512px]" src="images/bg_tech.png" />
+    <Image class="w-[512px] h-[512px]" src="images/bg_sakura.png" />
+    <Image class="w-[512px] h-[512px]" src="images/bg_classroom.png" />
   </View>
 ));

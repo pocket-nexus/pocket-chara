@@ -27,6 +27,7 @@ const QJSC_BIN = path.join(ROOT, "vendor/quickjs-oxide/target/release/qjsc");
 const WASM_PKG_SRC = path.join(ROOT, "vendor/quickjs-oxide/target/web-pkg");
 const CHAR_DIR = path.join(ROOT, "assets/characters/mika");
 const IMAGES_DIR = path.join(CHAR_DIR, "images");
+const SW_IMAGES_DIR = path.join(ROOT, "src/stopwatch/images");
 
 const OUT_DIR = path.join(ROOT, "dist/sim");
 const ARTIFACTS_DIR = path.join(OUT_DIR, "artifacts");
@@ -118,13 +119,16 @@ function augmentStylesImages(stylesPath) {
 
   // Register deterministic `__pui_resolveTextureHandle` FNV-1a IDs for every PNG
   // so both static and dynamic `<Image src={...} />` resolve identically in WASM & JS!
-  for (const file of readdirSync(IMAGES_DIR).sort()) {
-    if (!file.endsWith(".png")) continue;
-    const rel = `images/${file}`;
-    const hashId = (fnv1a32(rel) & 0x7fff) + 1;
-    if (!seenId.has(hashId)) {
-      list.push({ id: hashId, path: `/${rel}` });
-      seenId.add(hashId);
+  for (const dir of [IMAGES_DIR, SW_IMAGES_DIR]) {
+    if (!existsSync(dir)) continue;
+    for (const file of readdirSync(dir).sort()) {
+      if (!file.endsWith(".png")) continue;
+      const rel = `images/${file}`;
+      const hashId = (fnv1a32(rel) & 0x7fff) + 1;
+      if (!seenId.has(hashId)) {
+        list.push({ id: hashId, path: `/${rel}` });
+        seenId.add(hashId);
+      }
     }
   }
 
@@ -187,6 +191,7 @@ function build() {
 function startServer(opts) {
   const outRes = path.resolve(OUT_DIR);
   const imgRes = path.resolve(IMAGES_DIR);
+  const swImgRes = path.resolve(SW_IMAGES_DIR);
   const charsRes = path.resolve(CHARS_ROOT);
 
   const server = http.createServer((req, res) => {
@@ -207,11 +212,18 @@ function startServer(opts) {
 
     let filePath;
     if (pathname.startsWith("/images/")) {
-      filePath = path.resolve(imgRes, pathname.slice("/images/".length));
+      const relImg = pathname.slice("/images/".length);
+      filePath = path.resolve(imgRes, relImg);
       if (!filePath.startsWith(imgRes + path.sep)) {
         res.writeHead(403);
         res.end("Forbidden");
         return;
+      }
+      if (!existsSync(filePath)) {
+        const swAlt = path.resolve(swImgRes, relImg);
+        if (swAlt.startsWith(swImgRes + path.sep) && existsSync(swAlt)) {
+          filePath = swAlt;
+        }
       }
     } else if (pathname.startsWith("/characters/")) {
       filePath = path.resolve(charsRes, pathname.slice("/characters/".length));
