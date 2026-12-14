@@ -42,4 +42,16 @@ echo "==> Installing JS dependencies in vendor/pocketjs"
 echo "==> Building quickjs-oxide CLI (qjs + qjsc --features ui)"
 (cd "$VENDOR/quickjs-oxide" && cargo build --release -p quickjs-oxide-cli --features ui --bin qjs --bin qjsc)
 
+if command -v wasm-bindgen >/dev/null 2>&1; then
+  echo "==> Building quickjs-oxide WASM package for web simulator (target/web-pkg)"
+  (
+    cd "$VENDOR/quickjs-oxide"
+    cargo build --release --target wasm32-unknown-unknown -p quickjs-oxide-web
+    mkdir -p target/web-pkg
+    wasm-bindgen --target web --out-dir target/web-pkg target/wasm32-unknown-unknown/release/quickjs_oxide_web.wasm
+  )
+else
+  echo "Note: wasm-bindgen not found; skipping web simulator WASM build (install with: cargo install wasm-bindgen-cli --version 0.2.126 --locked)"
+fi
+
 echo "✓ vendor/ toolchain ready for pocket-chara"

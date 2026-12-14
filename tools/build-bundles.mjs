@@ -2,7 +2,7 @@
 /**
  * 100% Standard Build Pipeline for M5Stack StopWatch (466x466 @1x) & Tab5 (640x360 @2x):
  *
- *   1. `vendor/m5stack-firmware/tools/pocket compile` (Eric-Song-Nop/pocketjs @ feat/guest-oxide-perceus)
+ *   1. `vendor/m5stack-firmware/tools/pocket compile` (Eric-Song-Nop/pocketjs @ feat/pocket-chara)
  *        -> genuine raw `.pkb` with POCKET_BINDING_GENERATION `host_abi`, SHA-256 `profile_hash`,
  *           `SECTION_HOST_INPUTS`, `SECTION_PLAN`, baked Montserrat `ui:font.*`, and all 19 RGBA8888 `ui:img.*`
  *   2. `vendor/m5stack-firmware/tools/pack_oxide_pkb.py --ui-entry src/<target>/app.tsx`
