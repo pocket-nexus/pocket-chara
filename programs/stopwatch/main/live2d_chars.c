@@ -39,9 +39,13 @@ static const char *TAG = "live2d_chars";
 #define BASE_PATH L2D_BASE_PATH
 #endif
 #define CHARS_DIR BASE_PATH "/chars"
+#define SCENES_DIR BASE_PATH "/scenes"
+#define MOTIONS_DIR BASE_PATH "/motions"
 #define ACTIVE_FILE CHARS_DIR "/active.txt"
 
 #define L2D_PAK_MAGIC 0x5044324CU /* 'L2DP' LE */
+#define MOTP_MAGIC 0x50544F4DU    /* 'MOTP' LE */
+#define SCNP_MAGIC 0x504E4353U    /* 'SCNP' LE */
 #define L2D_PAK_VERSION 1U
 #define L2D_PAK_HEADER_SIZE 64U
 #define L2D_PAK_RIG_FLOATS 24U
@@ -49,7 +53,10 @@ static const char *TAG = "live2d_chars";
 #define L2D_LAYER_COUNT 12U
 #define L2D_TEX_SLOT_COUNT 17U
 #define MAX_CHARS 12
+#define MAX_SCENES 12
+#define MAX_MOTIONS 16
 #define MAX_PAK_BYTES (1800 * 1024)
+#define MAX_MOT_BYTES (128 * 1024)
 #define AP_SSID_PREFIX "M5StopWatch-L2D"
 #define AP_URL "http://192.168.4.1"
 #define DNS_PORT 53
@@ -77,6 +84,29 @@ static uint32_t s_char_gen = 0;
 
 /* External character texture handles currently uploaded into PocketJS. */
 static int32_t s_ext_handles[L2D_TEX_SLOT_COUNT];
+
+/* Dynamic `.scene.pak` & `.mot.pak` state. */
+typedef struct {
+  char name[24];
+  char file[48];
+} scene_entry_t;
+
+typedef struct {
+  char id[32];
+  char file[48];
+} motion_entry_t;
+
+static scene_entry_t s_scenes[MAX_SCENES];
+static int s_scene_count = 0;
+static int s_active_scene_idx = -1; /* -1 = built-in scene */
+static volatile bool s_scene_pending = false;
+static uint32_t s_scene_gen = 0;
+static int32_t s_scene_bg_tex = -1;
+static int32_t s_scene_fg_tex = -1;
+
+static motion_entry_t s_motions[MAX_MOTIONS];
+static int s_motion_count = 0;
+static volatile bool s_motions_pending = true;
 
 /* On-demand SoftAP state (stopped during normal Live2D rendering to save SRAM). */
 static bool s_ap_active;
@@ -233,6 +263,86 @@ static void scan_chars_locked(const char *prefer_id) {
   s_active_idx = chosen;
 }
 
+static void scan_scenes_and_motions_locked(const char *select_scene) {
+  s_scene_count = 0;
+  s_motion_count = 0;
+  if (!s_storage_ready)
+    return;
+
+  DIR *sd = opendir(SCENES_DIR);
+  if (sd) {
+    struct dirent *ent;
+    while ((ent = readdir(sd)) != NULL && s_scene_count < MAX_SCENES) {
+      size_t nlen = strlen(ent->d_name);
+      if (nlen < 11 || strcasecmp(ent->d_name + nlen - 10, ".scene.pak") != 0)
+        continue;
+      char full[256];
+      snprintf(full, sizeof(full), "%s/%s", SCENES_DIR, ent->d_name);
+      FILE *f = fopen(full, "rb");
+      if (!f)
+        continue;
+      uint8_t hdr[64];
+      size_t got = fread(hdr, 1, sizeof(hdr), f);
+      fclose(f);
+      if (got != sizeof(hdr) || rd_u32(hdr) != SCNP_MAGIC ||
+          rd_u16(hdr + 4) != 1U)
+        continue;
+      scene_entry_t *se = &s_scenes[s_scene_count++];
+      memset(se, 0, sizeof(*se));
+      snprintf(se->file, sizeof(se->file), "%.*s", (int)(sizeof(se->file) - 1),
+               ent->d_name);
+      memcpy(se->name, hdr + 36, 23);
+      se->name[23] = '\0';
+      if (!se->name[0])
+        snprintf(se->name, sizeof(se->name), "Scene %d", s_scene_count);
+    }
+    closedir(sd);
+  }
+
+  if (select_scene && select_scene[0]) {
+    s_active_scene_idx = -1;
+    for (int i = 0; i < s_scene_count; i++) {
+      if (strcasecmp(s_scenes[i].name, select_scene) == 0 ||
+          strcasecmp(s_scenes[i].file, select_scene) == 0) {
+        s_active_scene_idx = i;
+        break;
+      }
+    }
+    s_scene_pending = true;
+  } else if (s_active_scene_idx >= s_scene_count) {
+    s_active_scene_idx = -1;
+    s_scene_pending = true;
+  }
+
+  DIR *md = opendir(MOTIONS_DIR);
+  if (md) {
+    struct dirent *ent;
+    while ((ent = readdir(md)) != NULL && s_motion_count < MAX_MOTIONS) {
+      size_t nlen = strlen(ent->d_name);
+      if (nlen < 9 || strcasecmp(ent->d_name + nlen - 8, ".mot.pak") != 0)
+        continue;
+      char full[256];
+      snprintf(full, sizeof(full), "%s/%s", MOTIONS_DIR, ent->d_name);
+      FILE *f = fopen(full, "rb");
+      if (!f)
+        continue;
+      uint8_t hdr[64];
+      size_t got = fread(hdr, 1, sizeof(hdr), f);
+      fclose(f);
+      if (got != sizeof(hdr) || rd_u32(hdr) != MOTP_MAGIC ||
+          rd_u16(hdr + 4) != 1U)
+        continue;
+      motion_entry_t *me = &s_motions[s_motion_count++];
+      memset(me, 0, sizeof(*me));
+      snprintf(me->file, sizeof(me->file), "%.*s", (int)(sizeof(me->file) - 1),
+               ent->d_name);
+      memcpy(me->id, hdr + 16, 31);
+      me->id[31] = '\0';
+    }
+    closedir(md);
+  }
+}
+
 esp_err_t live2d_chars_init(void) {
   if (!s_lock)
     s_lock = xSemaphoreCreateMutex();
@@ -264,6 +374,8 @@ esp_err_t live2d_chars_init(void) {
   char saved_id[24] = {0};
   if (s_storage_ready) {
     mkdir(CHARS_DIR, 0775);
+    mkdir(SCENES_DIR, 0775);
+    mkdir(MOTIONS_DIR, 0775);
     FILE *f = fopen(ACTIVE_FILE, "r");
     if (f) {
       if (fgets(saved_id, sizeof(saved_id), f)) {
@@ -277,11 +389,16 @@ esp_err_t live2d_chars_init(void) {
 
   xSemaphoreTake(s_lock, portMAX_DELAY);
   scan_chars_locked(saved_id);
+  scan_scenes_and_motions_locked(NULL);
   s_switch_pending = true;
+  s_motions_pending = true;
+  s_scene_pending = (s_scene_count > 0);
   xSemaphoreGive(s_lock);
 
-  ESP_LOGI(TAG, "discovered %d character(s), active=%d (%s)", s_char_count,
-           s_active_idx, s_chars[s_active_idx].name);
+  ESP_LOGI(TAG,
+           "discovered %d character(s), %d scene(s), %d motion(s); active=%d (%s)",
+           s_char_count, s_scene_count, s_motion_count, s_active_idx,
+           s_chars[s_active_idx].name);
   return ESP_OK;
 }
 
@@ -456,8 +573,138 @@ static bool apply_external_pak(m5_pocket_app *app, const char_entry_t *ce,
   return true;
 }
 
+static void free_dynamic_scene_textures(pocket_runtime *rt) {
+  if (!rt)
+    return;
+  if (s_scene_bg_tex >= 0) {
+    pocket_texture_free(rt, s_scene_bg_tex);
+    s_scene_bg_tex = -1;
+  }
+  if (s_scene_fg_tex >= 0) {
+    pocket_texture_free(rt, s_scene_fg_tex);
+    s_scene_fg_tex = -1;
+  }
+}
+
+static void apply_dynamic_scene(m5_pocket_app *app) {
+  pocket_runtime *rt = m5_pocket_app_runtime(app);
+  if (!rt)
+    return;
+
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  int idx = s_active_scene_idx;
+  scene_entry_t se = {0};
+  if (idx >= 0 && idx < s_scene_count)
+    se = s_scenes[idx];
+  xSemaphoreGive(s_lock);
+
+  free_dynamic_scene_textures(rt);
+  if (idx < 0 || !se.file[0]) {
+    s_scene_gen++;
+    m5_pocket_bridge_set_number("sceneBgTex", -1.0);
+    m5_pocket_bridge_set_number("sceneFgTex", -1.0);
+    m5_pocket_bridge_set_text("sceneName", "");
+    m5_pocket_bridge_set_number("sceneGen", (double)s_scene_gen);
+    return;
+  }
+
+  read_pak_ctx_t rctx = {0};
+  snprintf(rctx.path, sizeof(rctx.path), "%s/%s", SCENES_DIR, se.file);
+  if (m5_pocket_app_run_internal(read_pak_on_internal_stack, &rctx) != ESP_OK ||
+      !rctx.buf || rctx.len < 64U) {
+    if (rctx.buf)
+      heap_caps_free(rctx.buf);
+    return;
+  }
+
+  const uint8_t *p = rctx.buf;
+  uint16_t bg_w = rd_u16(p + 8), bg_h = rd_u16(p + 10), bg_psm = rd_u16(p + 12);
+  uint32_t bg_len = rd_u32(p + 16);
+  uint16_t fg_w = rd_u16(p + 20), fg_h = rd_u16(p + 22), fg_psm = rd_u16(p + 24);
+  uint32_t fg_len = rd_u32(p + 28);
+  uint32_t expected_crc = rd_u32(p + 32);
+
+  if (rd_u32(p) == SCNP_MAGIC && rd_u16(p + 4) == 1U &&
+      64U + (size_t)bg_len + (size_t)fg_len <= rctx.len) {
+    uint32_t actual_crc = esp_rom_crc32_le(0, p + 64U, bg_len + fg_len);
+    if (actual_crc == expected_crc) {
+      if (bg_len > 0) {
+        s_scene_bg_tex =
+            pocket_texture_upload(rt, p + 64U, bg_len, bg_w, bg_h, bg_psm);
+      }
+      if (fg_len > 0) {
+        s_scene_fg_tex = pocket_texture_upload(rt, p + 64U + bg_len, fg_len,
+                                               fg_w, fg_h, fg_psm);
+      }
+      s_scene_gen++;
+      m5_pocket_bridge_set_number("sceneBgTex", (double)s_scene_bg_tex);
+      m5_pocket_bridge_set_number("sceneFgTex", (double)s_scene_fg_tex);
+      m5_pocket_bridge_set_text("sceneName", se.name);
+      m5_pocket_bridge_set_number("sceneGen", (double)s_scene_gen);
+      ESP_LOGI(TAG, "loaded scene '%s' (bg=%d fg=%d gen=%u)", se.name,
+               (int)s_scene_bg_tex, (int)s_scene_fg_tex, (unsigned)s_scene_gen);
+    } else {
+      ESP_LOGW(TAG, "scene CRC mismatch: %s", se.file);
+    }
+  }
+  heap_caps_free(rctx.buf);
+}
+
+static void apply_dynamic_motions(m5_pocket_app *app) {
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  int count = s_motion_count;
+  motion_entry_t list[MAX_MOTIONS];
+  if (count > 0)
+    memcpy(list, s_motions, (size_t)count * sizeof(motion_entry_t));
+  xSemaphoreGive(s_lock);
+
+  int loaded = 0;
+  for (int i = 0; i < count; i++) {
+    read_pak_ctx_t rctx = {0};
+    snprintf(rctx.path, sizeof(rctx.path), "%s/%s", MOTIONS_DIR, list[i].file);
+    if (m5_pocket_app_run_internal(read_pak_on_internal_stack, &rctx) !=
+            ESP_OK ||
+        !rctx.buf) {
+      continue;
+    }
+    if (rctx.len >= 64U && rctx.len <= MAX_MOT_BYTES) {
+      const uint8_t *p = rctx.buf;
+      uint32_t payload_len = rd_u32(p + 8);
+      uint32_t expected_crc = rd_u32(p + 12);
+      if (rd_u32(p) == MOTP_MAGIC && rd_u16(p + 4) == 1U &&
+          64U + (size_t)payload_len <= rctx.len) {
+        uint32_t actual_crc = esp_rom_crc32_le(0, p + 64U, payload_len);
+        if (actual_crc == expected_crc) {
+          if (m5_pocket_app_eval_oxbc(app, p + 64U, payload_len) == ESP_OK) {
+            loaded++;
+            ESP_LOGI(TAG, "hot-loaded motion pack '%s' (%u B OXBC)",
+                     list[i].id, (unsigned)payload_len);
+          }
+        } else {
+          ESP_LOGW(TAG, "motion CRC mismatch: %s", list[i].file);
+        }
+      }
+    }
+    heap_caps_free(rctx.buf);
+  }
+  m5_pocket_bridge_set_number("motCount", (double)loaded);
+}
+
 void live2d_chars_before_frame(m5_pocket_app *app) {
-  if (!s_switch_pending || !app)
+  if (!app)
+    return;
+
+  if (s_motions_pending) {
+    s_motions_pending = false;
+    apply_dynamic_motions(app);
+  }
+
+  if (s_scene_pending) {
+    s_scene_pending = false;
+    apply_dynamic_scene(app);
+  }
+
+  if (!s_switch_pending)
     return;
   xSemaphoreTake(s_lock, portMAX_DELAY);
   bool pending = s_switch_pending;
@@ -764,11 +1011,53 @@ static void stop_ap(void) {
   ESP_LOGI(TAG, "SoftAP stopped");
 }
 
+void live2d_chars_stop_ap(void) { stop_ap(); }
+
+bool live2d_chars_storage_ready(void) { return s_storage_ready; }
+
+void live2d_chars_request_reload(const char *select_char,
+                                 const char *select_scene) {
+  if (!s_lock)
+    return;
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  scan_chars_locked(select_char && select_char[0] ? select_char : NULL);
+  scan_scenes_and_motions_locked(select_scene);
+  if (select_char && select_char[0])
+    save_active_id_locked();
+  s_switch_pending = true;
+  s_motions_pending = true;
+  if (s_scene_count > 0 || s_active_scene_idx >= 0)
+    s_scene_pending = true;
+  xSemaphoreGive(s_lock);
+}
+
 bool live2d_chars_handle_request(m5_pocket_app *app,
                                  const m5_pocket_request *request) {
   (void)app;
-  if (!request || !request->name || request->name_length != 4 ||
-      strncmp(request->name, "char", 4) != 0) {
+  if (!request || !request->name)
+    return false;
+
+  if (request->name_length == 5 && strncmp(request->name, "scene", 5) == 0) {
+    const char *sub = request->text + 5;
+    while (*sub == ' ')
+      sub++;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (strncmp(sub, "next", 4) == 0) {
+      if (s_scene_count > 0) {
+        s_active_scene_idx++;
+        if (s_active_scene_idx >= s_scene_count)
+          s_active_scene_idx = -1; /* wrap back to built-in scenes */
+        s_scene_pending = true;
+      }
+    } else if (strncmp(sub, "clear", 5) == 0) {
+      s_active_scene_idx = -1;
+      s_scene_pending = true;
+    }
+    xSemaphoreGive(s_lock);
+    return true;
+  }
+
+  if (request->name_length != 4 || strncmp(request->name, "char", 4) != 0) {
     return false;
   }
 

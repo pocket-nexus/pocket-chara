@@ -48,6 +48,17 @@ const SIM_TEXTURES: readonly string[] = [
 const SIM_TEXTURE_BASE = 100;
 
 export interface HostUiApi {
+  createNode?: (nodeType: number) => number;
+  destroyNode?: (id: number) => void;
+  insertBefore?: (parent: number, child: number, anchorOr0: number) => void;
+  removeChild?: (parent: number, child: number) => void;
+  setStyle?: (id: number, styleId: number) => void;
+  setProp?: (id: number, propId: number, value: number) => void;
+  setText?: (id: number, str: string) => void;
+  setImage?: (id: number, texHandle: number) => void;
+  hitTest?: (x: number, y: number) => number;
+  loadFontAtlas?: (buf: Uint8Array) => boolean;
+  freeTexture?: (handle: number) => void;
   uploadTexture?: (buf: Uint8Array, w: number, h: number, psm: number) => number;
   uploadImgEntry?: (buf: Uint8Array) => number;
   setMesh?: (id: number, texHandle: number, data: Uint8Array | ArrayBuffer) => void;
@@ -57,7 +68,6 @@ export interface HostUiApi {
     spec: Uint8Array | ArrayBuffer,
     params: Uint8Array | ArrayBuffer,
   ) => void;
-  setProp?: (id: number, propId: number, value: number) => void;
   __textures?: Record<string, number>;
   __pui_textures?: Record<string, number>;
 }
@@ -76,6 +86,7 @@ interface Live2DHwState {
   bridged: boolean;
   hour: number;
   minute: number;
+  second: number;
   batteryPct: number;
   charging: boolean;
   ax: number;
@@ -85,6 +96,9 @@ interface Live2DHwState {
   gy: number;
   gz: number;
   hasImu: boolean;
+  peakHz: number;
+  voiceLevel: number;
+  spectrum: number[];
   pointerDown: boolean;
   pointerX: number;
   pointerY: number;
@@ -101,6 +115,7 @@ interface Live2DHwState {
   charIndex: number;
   charGen: number;
   charAppliedGen: number;
+  charBuiltin: boolean;
   charId: string;
   charName: string;
   charApActive: boolean;
@@ -108,12 +123,27 @@ interface Live2DHwState {
   charApUrl: string;
   charApMsg: string;
   hasBridgeCharData: boolean;
+  // Pull-on-Demand Sync & Dynamic Scene / Motion bridge state
+  syncState: string; // "idle" | "wifi_qr" | "connecting" | "syncing" | "ok" | "error"
+  syncMsg: string;
+  syncQr: string;
+  syncWifiSsid: string;
+  syncHasWifi: boolean;
+  sceneGen: number;
+  sceneCount: number;
+  sceneIndex: number;
+  sceneId: string;
+  sceneName: string;
+  sceneBgTex: number;
+  sceneFgTex: number;
+  motCount: number;
 }
 
 const hwState: Live2DHwState = {
   bridged: false,
   hour: 10,
   minute: 30,
+  second: 0,
   batteryPct: 88,
   charging: false,
   ax: 0,
@@ -123,6 +153,9 @@ const hwState: Live2DHwState = {
   gy: 0,
   gz: 0,
   hasImu: false,
+  peakHz: 0,
+  voiceLevel: 0,
+  spectrum: [],
   pointerDown: false,
   pointerX: 233,
   pointerY: 233,
@@ -145,6 +178,19 @@ const hwState: Live2DHwState = {
   charApUrl: "http://192.168.4.1",
   charApMsg: "",
   hasBridgeCharData: false,
+  syncState: "idle",
+  syncMsg: "",
+  syncQr: "",
+  syncWifiSsid: "",
+  syncHasWifi: false,
+  sceneGen: 0,
+  sceneCount: 0,
+  sceneIndex: 0,
+  sceneId: "",
+  sceneName: "",
+  sceneBgTex: -1,
+  sceneFgTex: -1,
+  motCount: 0,
 };
 
 let bridgeRigFloats: number[] | null = null;
@@ -355,6 +401,12 @@ function onBridgeNumber(name: string, raw: unknown): void {
     hwState.hour = v < 0 ? 0 : v > 23 ? 23 : v | 0;
   } else if (name === "minute") {
     hwState.minute = v < 0 ? 0 : v > 59 ? 59 : v | 0;
+  } else if (name === "second") {
+    hwState.second = v < 0 ? 0 : v > 59 ? 59 : v | 0;
+  } else if (name === "peakHz") {
+    hwState.peakHz = v < 0 ? 0 : v;
+  } else if (name === "voiceLevel") {
+    hwState.voiceLevel = v < 0 ? 0 : v > 1 ? 1 : v;
   } else if (name === "batteryLevel" || name === "batteryPct" || name === "battery") {
     hwState.batteryPct = v < 0 ? 0 : v > 100 ? 100 : Math.round(v);
   } else if (name === "charging") {
@@ -369,6 +421,20 @@ function onBridgeNumber(name: string, raw: unknown): void {
     hwState.charBuiltin = v > 0.5;
   } else if (name === "charApActive") {
     hwState.charApActive = v > 0.5;
+  } else if (name === "syncHasWifi") {
+    hwState.syncHasWifi = v > 0.5;
+  } else if (name === "sceneGen") {
+    hwState.sceneGen = v | 0;
+  } else if (name === "sceneCount") {
+    hwState.sceneCount = Math.max(0, v | 0);
+  } else if (name === "sceneIndex") {
+    hwState.sceneIndex = Math.max(0, v | 0);
+  } else if (name === "sceneBgTex") {
+    hwState.sceneBgTex = v | 0;
+  } else if (name === "sceneFgTex") {
+    hwState.sceneFgTex = v | 0;
+  } else if (name === "motCount") {
+    hwState.motCount = Math.max(0, v | 0);
   } else if (name === "faceReady") {
     hwState.faceReady = v > 0.5;
   } else if (name === "faceDetected") {
@@ -388,6 +454,18 @@ function onBridgeText(name: string, raw: unknown): void {
   if (typeof raw !== "string") return;
   if (name === "charId") {
     hwState.charId = raw || "mika";
+  } else if (name === "syncState") {
+    hwState.syncState = raw || "idle";
+  } else if (name === "syncMsg") {
+    hwState.syncMsg = raw;
+  } else if (name === "syncQr") {
+    hwState.syncQr = raw;
+  } else if (name === "syncWifiSsid") {
+    hwState.syncWifiSsid = raw;
+  } else if (name === "sceneId") {
+    hwState.sceneId = raw;
+  } else if (name === "sceneName") {
+    hwState.sceneName = raw;
   } else if (name === "charName") {
     hwState.charName = raw || "Mika";
   } else if (name === "charApSsid") {
@@ -413,6 +491,16 @@ function onBridgeArray(name: string, raw: unknown): void {
     for (let i = 0; i < n; i++) copy[i] = Math.round(Number(arr[i] ?? -1));
     bridgeTexHandles = copy;
     hwState.hasBridgeCharData = true;
+  } else if (name === "spectrum") {
+    const n = arr.length;
+    if (hwState.spectrum.length !== n) hwState.spectrum = new Array(n);
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const val = Number(arr[i] ?? 0);
+      hwState.spectrum[i] = val;
+      sum += val;
+    }
+    if (n > 0) hwState.voiceLevel = Math.min(1, Math.max(0, sum / n));
   } else if (name.startsWith("charMesh")) {
     const idx = Number(name.slice(8));
     if (Number.isInteger(idx) && idx >= 0 && idx < L2D_LAYER_COUNT) {
@@ -570,12 +658,84 @@ export function hwAccelY(): number {
   return hwState.ay;
 }
 
+export function hwAccelZ(): number {
+  return hwState.az;
+}
+
 export function hwGyroX(): number {
   return hwState.gx;
 }
 
 export function hwGyroY(): number {
   return hwState.gy;
+}
+
+export function hwGyroZ(): number {
+  return hwState.gz;
+}
+
+export function hwHasImu(): boolean {
+  return hwState.hasImu;
+}
+
+export function hwSecond(): number {
+  return hwState.second;
+}
+
+export function hwPeakHz(): number {
+  return hwState.peakHz;
+}
+
+export function hwVoiceLevel(): number {
+  return hwState.voiceLevel;
+}
+
+export function hwSpectrum(): readonly number[] {
+  return hwState.spectrum;
+}
+
+export function hwSyncState(): string {
+  return hwState.syncState;
+}
+
+export function hwSyncMsg(): string {
+  return hwState.syncMsg;
+}
+
+export function hwSyncQr(): string {
+  return hwState.syncQr;
+}
+
+export function hwSyncWifiSsid(): string {
+  return hwState.syncWifiSsid;
+}
+
+export function hwSyncHasWifi(): boolean {
+  return hwState.syncHasWifi;
+}
+
+export function hwSyncRequest(cmd: string): boolean {
+  return hwCharRequest(cmd);
+}
+
+export function hwSceneBgTex(): number {
+  return hwState.sceneBgTex;
+}
+
+export function hwSceneFgTex(): number {
+  return hwState.sceneFgTex;
+}
+
+export function hwSceneName(): string {
+  return hwState.sceneName;
+}
+
+export function hwSceneGen(): number {
+  return hwState.sceneGen;
+}
+
+export function hwMotCount(): number {
+  return hwState.motCount;
 }
 
 export function hwPointerActive(): boolean {

@@ -937,6 +937,62 @@ def auto_estimate_face_boxes(
     }
 
 
+def auto_detect_acc_style(rgba_acc: Image.Image | None, auto_rig: dict) -> str:
+    """
+    Classify the accessory layer from its spatial footprint relative to the head rig
+    so single-side hairpins/ribbons, hats, and glasses are NEVER sliced into
+    3 unwelded cat-ear/ahoge sub-quads.
+    """
+    if not has_visible_pixels(rgba_acc):
+        return "none"
+    assert rgba_acc is not None
+    w_img, h_img = rgba_acc.size
+    x0, y0, x1, y1 = tight_bbox(rgba_acc, alpha_thresh=16, pad=0)
+    nx0, ny0, nx1, ny1 = x0 / w_img, y0 / h_img, x1 / w_img, y1 / h_img
+    nw = nx1 - nx0
+    cx = (nx0 + nx1) * 0.5
+    cy = (ny0 + ny1) * 0.5
+
+    head_cx = float(auto_rig.get("headCx", 0.5))
+    head_cy = float(auto_rig.get("headCy", 0.44))
+    head_rx = float(auto_rig.get("headRx", 0.22))
+    head_ry = float(auto_rig.get("headRy", 0.24))
+    eye_box = auto_rig.get("eyeBox", [0.3, 0.42, 0.7, 0.56])
+    eye_cy = (float(eye_box[1]) + float(eye_box[3])) * 0.5
+
+    # Single-side or compact asymmetric accessory (hairpin, clip, side ribbon)
+    if nx0 > head_cx - 0.04 or nx1 < head_cx + 0.04 or abs(cx - head_cx) > 0.08 or nw < head_rx * 1.25:
+        return "hairpin"
+
+    # Centered eyewear across the eye band
+    if abs(cy - eye_cy) < head_ry * 0.32 and ny0 > head_cy - head_ry * 0.55:
+        return "glasses"
+
+    # Symmetric top-of-head accessory: distinguish separated left/right ears from a solid hat/beret
+    crop_a = rgba_acc.crop((x0, y0, x1, y1)).getchannel("A")
+    cw, ch = crop_a.size
+    px = crop_a.load()
+    xl = max(1, int(round(cw * 0.37)))
+    xr = min(cw - 1, int(round(cw * 0.66)))
+
+    def band_density(bx0: int, bx1: int) -> float:
+        if bx1 <= bx0 or ch <= 0:
+            return 0.0
+        cnt = 0
+        for yy in range(ch):
+            for xx in range(bx0, bx1):
+                if px[xx, yy] >= 24:
+                    cnt += 1
+        return cnt / float((bx1 - bx0) * ch)
+
+    left_d = band_density(0, xl)
+    mid_d = band_density(xl, xr)
+    right_d = band_density(xr, cw)
+    if left_d > 0.05 and right_d > 0.05 and mid_d < 0.55 * min(left_d, right_d):
+        return "cat_ears_ahoge" if mid_d > 0.008 else "ears_only"
+    return "hat_rigid"
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Bake decomposed anime humanoid layers into ArtMeshes, dual-density PNGs, and .l2d.pak files."
@@ -1055,7 +1111,7 @@ def main():
         }
     else:
         auto_rig = auto_estimate_face_boxes(rgba_head, rgba_body, raw_master, raw_head, hair_mask=hair_mask)
-        auto_rig["accStyle"] = "cat_ears_ahoge" if has_visible_pixels(rgba_acc) else "none"
+        auto_rig["accStyle"] = auto_detect_acc_style(rgba_acc, auto_rig)
 
     cfg = {**auto_rig, **rig_overrides}
     if args.acc_style is not None:
@@ -1195,7 +1251,10 @@ def main():
         if acc_style_code in (1, 2):
             ranges = [(0.0, acc_split_l), (acc_split_l, acc_split_r), (acc_split_r, 1.0)]
             return build_split_subquads_mesh(im, box_acc, ranges, alpha_thresh=16, pad=3)
-        return build_occluded_pruned_grid_mesh(im, box_acc, 1, 1, None, pad_frac=0.035)
+        if acc_style_code == 5:
+            # Hairpin / side ribbon: single welded 2x2 grid conforms smoothly across head curvature with zero seams
+            return build_occluded_pruned_grid_mesh(im, box_acc, 2, 2, None, pad_frac=0.035)
+        return build_occluded_pruned_grid_mesh(im, box_acc, 2, 1, None, pad_frac=0.035)
 
     # Layer export specs: (tex_slot, key, filename, image, size_1x, psm, builder_fn)
     # All character layers use Alpha-sorted PSM_T8 (5): 1 B/px + 256-entry 8-bit
@@ -1441,7 +1500,7 @@ def main():
         "ears_only": -0.04,
         "hat_rigid": 0.02,
         "glasses": 0.055,
-        "hairpin": 0.085,
+        "hairpin": 0.065,
     }
     acc_dz = float(cfg.get("accDz", default_acc_dz_map.get(acc_style_str, 0.0)))
 

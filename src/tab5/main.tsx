@@ -7,23 +7,25 @@
  *   2. Montserrat font atlases (`ui:font.0`, `ui:font.7`, `ui:font.19`, `ui:font.20` @2x)
  *   3. All 19 Nano Banana 3 RGBA8888 Live2D textures (`@2x` auto-resolved by PocketJS!)
  *
- * Then `vendor/m5stack-firmware/tools/pack_oxide_pkb.py --ui-entry src/tab5/app.tsx`
- * compiles the Perceus-UI v1 application (`app.oxc` + `styles.json`) and patches `ui:styles`
- * and `SECTION_BYTECODE` into the `.pkb` bundle.
+ * Then `bun build --bundle --target=browser --format=iife src/tab5/app.ts`
+ * + `vendor/m5stack-firmware/tools/pack_oxide_pkb.py --ts-bundle` compiles the
+ * pure PocketJS `ui.*` application (`app.oxc`, ZERO Perceus-UI) into `.oxide.pkb`.
  */
 
 import { mount } from "@pocketjs/framework/solid";
 import { Image, Text, View } from "@pocketjs/framework/solid/components";
 
 const GLYPH_SET =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 :·°~!?.,'\"/%+-()^_>";
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 :·°~!?.,'\"/%+-()^_<>[]#&=;";
 
 mount(() => (
   <View class="w-[640px] h-[360px] bg-black">
     <Text class="text-2xs text-white">{GLYPH_SET}</Text>
     <Text class="text-2xs font-bold text-white">{GLYPH_SET}</Text>
     <Text class="text-xs text-white">{GLYPH_SET}</Text>
+    <Text class="text-sm text-white">{GLYPH_SET}</Text>
     <Text class="text-xs font-bold text-white">{GLYPH_SET}</Text>
+    <Text class="text-sm font-bold text-white">{GLYPH_SET}</Text>
     <Text class="text-base font-bold text-white">{GLYPH_SET}</Text>
     <Image class="w-[256px] h-[256px]" src="images/mika_hair_back.png" />
     <Image class="w-[256px] h-[256px]" src="images/mika_body.png" />

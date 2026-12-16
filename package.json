@@ -1,9 +1,9 @@
 {
   "name": "pocket-chara",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Multi-character layered Live2D interactive anime companion & creator toolkit for M5Stack StopWatch (ESP32-S3) and Tab5 (ESP32-P4) built with Perceus-UI, QuickJS-Oxide, PocketJS, and m5stack-firmware.",
+  "description": "Multi-character layered Live2D interactive anime companion & creator toolkit for M5Stack StopWatch (ESP32-S3) and Tab5 (ESP32-P4) built directly on PocketJS ui.*, QuickJS-Oxide, and m5stack-firmware.",
   "repository": {
     "type": "git",
     "url": "https://github.com/pocket-nexus/pocket-chara.git"
@@ -11,11 +11,14 @@
   "homepage": "https://github.com/pocket-nexus/pocket-chara#readme",
   "scripts": {
     "setup:vendor": "bash tools/setup-vendor.sh",
-    "check:stopwatch": "vendor/quickjs-oxide/target/release/qjsc ui check --strict src/stopwatch/app.tsx",
-    "check:tab5": "vendor/quickjs-oxide/target/release/qjsc ui check --strict src/tab5/app.tsx",
+    "check:stopwatch": "bun build --bundle --target=browser --format=iife src/stopwatch/app.ts --outfile /tmp/pocket-chara-sw-check.js",
+    "check:tab5": "bun build --bundle --target=browser --format=iife src/tab5/app.ts --outfile /tmp/pocket-chara-tab5-check.js",
     "check": "bun run check:stopwatch && bun run check:tab5",
     "build:bundles": "node tools/build-bundles.mjs",
     "bake:character": "python3 tools/bake-live2d-mesh.py",
+    "pack:motion": "bun tools/pack-motion.mjs",
+    "pack:scene": "bun tools/pack-scene.mjs",
+    "sync:server": "bun tools/sync-server/server.mjs",
     "decompose": "node tools/nano-banana-decompose.mjs",
     "push:char": "bun tools/push-char.mjs",
     "sim": "node tools/sim/serve.mjs",

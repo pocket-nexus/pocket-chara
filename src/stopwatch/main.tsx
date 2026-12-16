@@ -7,20 +7,21 @@
  *   2. Montserrat font atlases (`ui:font.0`, `ui:font.7`, `ui:font.8`, `ui:font.9`)
  *   3. All 19 Nano Banana 3 RGBA8888 Live2D textures (`ui:img.images/*.png`)
  *
- * Then `vendor/m5stack-firmware/tools/pack_oxide_pkb.py --ui-entry src/stopwatch/app.tsx`
- * compiles the Perceus-UI v1 application (`app.oxc` + `styles.json`) and patches `ui:styles`
- * and `SECTION_BYTECODE` into the `.pkb` bundle.
+ * Then `bun build --bundle --target=browser --format=iife src/stopwatch/app.ts`
+ * + `vendor/m5stack-firmware/tools/pack_oxide_pkb.py --ts-bundle` compiles the
+ * pure PocketJS `ui.*` application (`app.oxc`, ZERO Perceus-UI) into `.oxide.pkb`.
  */
 
 import { mount } from "@pocketjs/framework/solid";
 import { Image, Text, View } from "@pocketjs/framework/solid/components";
 
 const GLYPH_SET =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 :·°~!?.,'\"/%+-()^_>";
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 :·°~!?.,'\"/%+-()^_<>[]#&=;";
 
 mount(() => (
   <View class="w-[466px] h-[466px] bg-black">
     <Text class="text-xs text-white">{GLYPH_SET}</Text>
+    <Text class="text-sm text-white">{GLYPH_SET}</Text>
     <Text class="text-xs font-bold text-white">{GLYPH_SET}</Text>
     <Text class="text-sm font-bold text-white">{GLYPH_SET}</Text>
     <Text class="text-base font-bold text-white">{GLYPH_SET}</Text>

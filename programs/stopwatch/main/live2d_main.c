@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "live2d_chars.h"
+#include "live2d_sync.h"
 #include "m5_pocket/app.h"
 #include "m5_stopwatch/bsp.h"
 #include "nvs_flash.h"
@@ -108,25 +109,28 @@ static bool touch(void *context, float *x, float *y) {
 static int64_t s_next_clock_us = 0;
 
 /* Lean per-frame hook: IMU + battery are published by services.c sensors_task;
- * only refresh wall-clock hour/minute at 0.5 Hz (avoiding factory per-frame
- * uptimeMs/localtime_r/keyA/keyB bridge churn). */
+ * refresh wall-clock hour/minute/second at 1 Hz for motion time triggers. */
 static void before_frame(void *context) {
   (void)context;
   const int64_t now_us = esp_timer_get_time();
   if (now_us >= s_next_clock_us) {
-    s_next_clock_us = now_us + 2000000LL;
+    s_next_clock_us = now_us + 1000000LL;
     const time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
     m5_pocket_bridge_set_number("hour", local.tm_hour);
     m5_pocket_bridge_set_number("minute", local.tm_min);
+    m5_pocket_bridge_set_number("second", local.tm_sec);
   }
+  live2d_sync_before_frame();
   if (s_app)
     live2d_chars_before_frame(s_app);
 }
 
 static void on_request(void *context, const m5_pocket_request *request) {
   (void)context;
+  if (live2d_sync_handle_request(s_app, request))
+    return;
   if (live2d_chars_handle_request(s_app, request))
     return;
   stopwatch_services_request(request);
@@ -148,6 +152,7 @@ void app_main(void) {
   ESP_ERROR_CHECK(m5_stopwatch_init(&board_config, &board));
   ESP_ERROR_CHECK(stopwatch_services_start());
   ESP_ERROR_CHECK(live2d_chars_init());
+  ESP_ERROR_CHECK(live2d_sync_init());
 
   m5_pocket_app_config config;
   m5_pocket_app_config_defaults(&config);
@@ -176,10 +181,10 @@ void app_main(void) {
   config.before_frame = before_frame;
   config.on_request = on_request;
   config.heap_limit = 12 * 1024 * 1024;
-  config.js_heap_limit = 6 * 1024 * 1024;
+  config.js_heap_limit = 1024 * 1024;
   config.js_prefer_psram = true;
-  config.js_texture_budget = 4 * 1024 * 1024;
-  config.js_gc_growth = 512 * 1024;
+  config.js_texture_budget = 768 * 1024;
+  config.js_gc_growth = 256 * 1024;
   config.js_stack_limit = 96 * 1024;
   config.task_stack_bytes = 128 * 1024;
   config.task_stack_caps = MALLOC_CAP_SPIRAM;

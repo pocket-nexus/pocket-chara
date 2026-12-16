@@ -1,4 +1,5 @@
 set(UPSTREAM_TAB5_MAIN "${CMAKE_CURRENT_LIST_DIR}/../../../vendor/m5stack-firmware/programs/tab5/main")
+set(POCKET_CHARA_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../..")
 
 idf_component_register(
     SRCS
@@ -29,9 +30,25 @@ idf_component_register(
         "${UPSTREAM_TAB5_MAIN}/../audio/shutdown_sfx.mp3"
         "${UPSTREAM_TAB5_MAIN}/../audio/canon_in_d.mp3")
 
-set(M5_POCKET_OXIDE_UI_ENTRY
-    "${CMAKE_CURRENT_LIST_DIR}/../../../src/tab5/app.tsx"
-    CACHE FILEPATH "Perceus-UI v1 Tab5 Live2D entry" FORCE)
+find_program(POCKET_CHARA_BUN bun HINTS "$ENV{HOME}/.bun/bin" REQUIRED)
+file(GLOB_RECURSE _tab5_pure_ts_deps CONFIGURE_DEPENDS
+    "${POCKET_CHARA_ROOT}/src/tab5/*.ts"
+    "${POCKET_CHARA_ROOT}/src/ui/*.ts"
+    "${POCKET_CHARA_ROOT}/src/motion/*.ts"
+    "${POCKET_CHARA_ROOT}/src/live2d/*.ts"
+    "${POCKET_CHARA_ROOT}/src/shared/*.ts")
+set(_tab5_app_bundle "${CMAKE_CURRENT_BINARY_DIR}/pocketjs/tab5_live2d/app.bundle.js")
+add_custom_command(
+    OUTPUT "${_tab5_app_bundle}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/pocketjs/tab5_live2d"
+    COMMAND "${POCKET_CHARA_BUN}" build --bundle --target=browser --format=iife
+        "${POCKET_CHARA_ROOT}/src/tab5/app.ts" --outfile "${_tab5_app_bundle}"
+    DEPENDS ${_tab5_pure_ts_deps}
+    COMMENT "PocketChara: bundling pure PocketJS ui.* Tab5 app"
+    VERBATIM)
+
+set(M5_POCKET_OXIDE_UI_ENTRY "" CACHE FILEPATH "Unused (Perceus-UI removed)" FORCE)
+set(M5_POCKET_OXIDE_TS_BUNDLE "${_tab5_app_bundle}" CACHE FILEPATH "Pure PocketJS ui.* Tab5 bundle" FORCE)
 
 m5_pocket_app(
     TARGET ${COMPONENT_LIB}
