@@ -39,12 +39,12 @@
     ]
   },
   "metrics": {
-    "vertices": 99,
-    "triangles": 66,
-    "activeAreaPct": 180.6,
-    "psramBytes1x": 282624,
-    "pakBytesStopwatch": 286120,
-    "pakBytesTab5": 1133992,
+    "vertices": 105,
+    "triangles": 72,
+    "activeAreaPct": 164.5,
+    "psramBytes1x": 158720,
+    "pakBytesStopwatch": 162528,
+    "pakBytesTab5": 586464,
     "lineartRgb": [
       68,
       41,

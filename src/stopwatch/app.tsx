@@ -270,7 +270,7 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
             </View>
           </View>
 
-          {/* 4 Motion Presets */}
+          {/* 4 Motion & Gimmick Presets */}
           <View class="w-[318px] h-[30px] flex flex-row justify-between">
             <View
               class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
@@ -280,21 +280,23 @@ function StopWatchLive2DView(m: Focus<Live2DAppModel>) {
             </View>
             <View
               class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
-              onPress={() => playMotion(m, "tilt")}
-            >
-              <Text class="text-xs font-bold text-[#DCE4FF]">Tilt</Text>
-            </View>
-            <View
-              class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
               onPress={() => playMotion(m, "breeze")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Breeze</Text>
             </View>
             <View
               class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
-              onPress={() => playMotion(m, "bounce")}
+              debugName="sw-motion-peek"
+              onPress={() => playMotion(m, "peek")}
             >
-              <Text class="text-xs font-bold text-[#DCE4FF]">Bounce</Text>
+              <Text class="text-xs font-bold text-[#DCE4FF]">Peek</Text>
+            </View>
+            <View
+              class="w-[75px] h-[30px] rounded-[10px] bg-[#1B2038] flex items-center justify-center"
+              debugName="sw-motion-fall"
+              onPress={() => playMotion(m, "fall")}
+            >
+              <Text class="text-xs font-bold text-[#DCE4FF]">Fall</Text>
             </View>
           </View>
 

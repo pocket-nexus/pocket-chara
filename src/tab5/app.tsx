@@ -226,39 +226,53 @@ function Tab5Live2DView(m: Focus<Live2DAppModel>) {
           </View>
         </View>
 
-        {/* 4 Motion Presets (2x2 Grid) */}
+        {/* 6 Motion & Gimmick Presets (3x2 Grid) */}
         <View class="w-[248px] flex flex-col gap-1.5">
           <Text class="text-xs font-bold text-[#B8C4E6]">Motion</Text>
           <View class="w-[248px] h-[30px] flex flex-row justify-between">
             <View
-              class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+              class="w-[80px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-motion-nod"
               onPress={() => playMotion(m, "nod")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Nod</Text>
             </View>
             <View
-              class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+              class="w-[80px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-motion-tilt"
               onPress={() => playMotion(m, "tilt")}
             >
-              <Text class="text-xs font-bold text-[#DCE4FF]">Head Tilt</Text>
+              <Text class="text-xs font-bold text-[#DCE4FF]">Tilt</Text>
             </View>
-          </View>
-          <View class="w-[248px] h-[30px] flex flex-row justify-between">
             <View
-              class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+              class="w-[80px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-motion-breeze"
               onPress={() => playMotion(m, "breeze")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Breeze</Text>
             </View>
+          </View>
+          <View class="w-[248px] h-[30px] flex flex-row justify-between">
             <View
-              class="w-[121px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+              class="w-[80px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
               debugName="tab5-motion-bounce"
               onPress={() => playMotion(m, "bounce")}
             >
               <Text class="text-xs font-bold text-[#DCE4FF]">Bounce</Text>
+            </View>
+            <View
+              class="w-[80px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+              debugName="tab5-motion-peek"
+              onPress={() => playMotion(m, "peek")}
+            >
+              <Text class="text-xs font-bold text-[#DCE4FF]">Peek</Text>
+            </View>
+            <View
+              class="w-[80px] h-[30px] rounded-[9px] bg-[#1C223D] flex items-center justify-center"
+              debugName="tab5-motion-fall"
+              onPress={() => playMotion(m, "fall")}
+            >
+              <Text class="text-xs font-bold text-[#DCE4FF]">Fall</Text>
             </View>
           </View>
         </View>

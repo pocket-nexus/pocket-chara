@@ -32,8 +32,8 @@
  *     f32[4] box, f32[vc*6] restVerts, u16[ic] indices, u16[fullIc] fullIndices
  *
  *   Texture Table (texCount entries, 4-byte aligned):
- *     u8 texSlot, u8 psm (2=PSM_4444, 3=PSM_8888), u16 width, u16 height, u16 flags,
- *     u32 byteLength, u32 reserved, u8[byteLength] rawPixels
+ *     u8 texSlot, u8 psm (2=PSM_4444, 3=PSM_8888, 5=PSM_T8), u16 width, u16 height, u16 flags,
+ *     u32 byteLength, u32 reserved, u8[byteLength] rawPixels (for PSM_T8: 1024B ABGR CLUT + w*h indices)
  */
 
 import { MIKA_ART_MESHES, MIKA_MESH_ORDER, type ArtMeshSpec, type MikaMeshKey } from "./mika_meshes";
@@ -501,8 +501,8 @@ export function parseL2dPak(input: Uint8Array | ArrayBuffer): ParsedL2dPak {
 }
 
 /**
- * Convert a `.l2d.pak` texture entry (`PSM_4444` or `PSM_8888`) into standard
- * RGBA8888 bytes for browser Canvas/ImageData rendering and verification tests.
+ * Convert a `.l2d.pak` texture entry (`PSM_4444`, `PSM_8888`, or `PSM_T8`) into
+ * standard RGBA8888 bytes for browser Canvas/ImageData rendering and tests.
  */
 export function decodePakTextureToRgba(tex: L2dPakTextureEntry): Uint8Array {
   const count = tex.width * tex.height;
@@ -510,6 +510,21 @@ export function decodePakTextureToRgba(tex: L2dPakTextureEntry): Uint8Array {
     return new Uint8Array(tex.pixels);
   }
   const rgba = new Uint8Array(count * 4);
+  if (tex.psm === 5) {
+    // PSM_T8: 1024-byte palette (256 x ABGR u32 LE == [R, G, B, A]), then w*h indices.
+    const src = tex.pixels;
+    if (src.length >= 1024 + count) {
+      for (let i = 0; i < count; i++) {
+        const palOff = src[1024 + i]! * 4;
+        const o = i * 4;
+        rgba[o] = src[palOff]!;
+        rgba[o + 1] = src[palOff + 1]!;
+        rgba[o + 2] = src[palOff + 2]!;
+        rgba[o + 3] = src[palOff + 3]!;
+      }
+    }
+    return rgba;
+  }
   if (tex.psm === 2) {
     const src = tex.pixels;
     for (let i = 0; i < count; i++) {

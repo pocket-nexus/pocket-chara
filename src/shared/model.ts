@@ -269,6 +269,8 @@ export const playMotion = tx((m: Live2DAppModel, motion: Live2DMotion) => {
   else if (motion === "tilt") triggerLive2DMotion("tilt");
   else if (motion === "breeze") triggerLive2DMotion("breeze");
   else if (motion === "bounce") triggerLive2DMotion("bounce");
+  else if (motion === "fall") triggerLive2DMotion("fall");
+  else if (motion === "peek") triggerLive2DMotion("peek");
 });
 
 // Pure continuous fingertip gaze/head/body follow (no dragging the sprite!)

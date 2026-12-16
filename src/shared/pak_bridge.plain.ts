@@ -51,6 +51,12 @@ export interface HostUiApi {
   uploadTexture?: (buf: Uint8Array, w: number, h: number, psm: number) => number;
   uploadImgEntry?: (buf: Uint8Array) => number;
   setMesh?: (id: number, texHandle: number, data: Uint8Array | ArrayBuffer) => void;
+  setMeshCage?: (
+    id: number,
+    texHandle: number,
+    spec: Uint8Array | ArrayBuffer,
+    params: Uint8Array | ArrayBuffer,
+  ) => void;
   setProp?: (id: number, propId: number, value: number) => void;
   __textures?: Record<string, number>;
   __pui_textures?: Record<string, number>;

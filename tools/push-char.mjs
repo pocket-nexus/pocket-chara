@@ -88,7 +88,8 @@ function printInspection(filePath) {
   console.log(`Geometry:  ${activeMeshes.length}/12 active layers, ${totalVerts} verts, ${totalTris} tris`);
   console.log(`Textures:  ${textures.length} entries`);
   for (const t of textures) {
-    const psmName = t.psm === 3 ? "PSM_8888" : t.psm === 2 ? "PSM_4444" : `PSM_${t.psm}`;
+    const psmName =
+      t.psm === 5 ? "PSM_T8" : t.psm === 3 ? "PSM_8888" : t.psm === 2 ? "PSM_4444" : `PSM_${t.psm}`;
     console.log(
       `  slot ${String(t.texSlot).padStart(2, " ")}: ${String(t.width).padStart(3, " ")}x${String(t.height).padEnd(3, " ")} ${psmName} (${(t.byteLength / 1024).toFixed(1)} KiB)`,
     );

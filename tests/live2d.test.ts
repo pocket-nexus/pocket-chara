@@ -14,7 +14,9 @@ import {
   setLive2DMood,
   setLive2DOptions,
   stepLive2DEngine,
+  triggerLive2DFall,
   triggerLive2DMotion,
+  triggerLive2DPeek,
 } from "../src/live2d/engine.plain";
 import {
   ACC_STYLE_NONE,
@@ -340,7 +342,7 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
     }
   });
 
-  test("parses baked .l2d.pak v1 binaries, verifies CRC32, and decodes PSM_4444/8888 textures", () => {
+  test("parses baked .l2d.pak v1 binaries, verifies CRC32, and decodes PSM_T8/4444/8888 textures", () => {
     const swBytes = new Uint8Array(readFileSync("assets/characters/mika/mika-stopwatch.l2d.pak"));
     const parsed = parseL2dPak(swBytes);
     expect(parsed.pack.id).toBe("mika");
@@ -348,18 +350,33 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
     expect(parsed.pack.scale2x).toBe(false);
     expect(parsed.pack.meshes.length).toBe(L2D_LAYER_COUNT);
     expect(parsed.textures.length).toBe(L2D_TEX_SLOT_COUNT);
-    expect(swBytes.byteLength).toBeLessThan(360 * 1024);
+    // Alpha-sorted PSM_T8 cuts StopWatch pack size below 180 KiB (was ~279 KiB in PSM_4444)
+    expect(swBytes.byteLength).toBeLessThan(180 * 1024);
 
-    // Decode PSM_4444 (hairBack, eyeIris) and synthetic PSM_8888 textures to RGBA
+    // Decode Alpha-sorted PSM_T8 (hairBack, eyeIris) + synthetic PSM_4444 & PSM_8888 textures
     const hairBackTex = parsed.textures.find((t) => t.texSlot === 0)!;
-    expect(hairBackTex.psm).toBe(2);
+    expect(hairBackTex.psm).toBe(5);
+    expect(hairBackTex.pixels[3]).toBe(0); // palette index 0 is transparent
     const hairRgba = decodePakTextureToRgba(hairBackTex);
     expect(hairRgba.byteLength).toBe(hairBackTex.width * hairBackTex.height * 4);
 
     const irisTex = parsed.textures.find((t) => t.texSlot === 5)!;
-    expect(irisTex.psm).toBe(2);
+    expect(irisTex.psm).toBe(5);
     const irisRgba = decodePakTextureToRgba(irisTex);
     expect(irisRgba.byteLength).toBe(irisTex.width * irisTex.height * 4);
+
+    const synthetic4444 = decodePakTextureToRgba({
+      texSlot: 0,
+      psm: 2,
+      width: 2,
+      height: 2,
+      flags: 0,
+      byteOffset: 0,
+      byteLength: 8,
+      pixels: new Uint8Array(8).fill(0xff),
+    });
+    expect(synthetic4444.byteLength).toBe(16);
+    expect(synthetic4444[0]).toBe(255);
 
     const synthetic8888 = decodePakTextureToRgba({
       texSlot: 5,
@@ -367,15 +384,18 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
       width: 2,
       height: 2,
       flags: 0,
+      byteOffset: 0,
+      byteLength: 16,
       pixels: new Uint8Array(16).fill(0x80),
     });
     expect(synthetic8888.byteLength).toBe(16);
 
-    // Tab5 @2x pack validates cleanly too
+    // Tab5 @2x pack validates cleanly too (PSM_T8 < 640 KiB, was ~1.1 MiB)
     const t5Bytes = new Uint8Array(readFileSync("assets/characters/mika/mika-tab5.l2d.pak"));
     const parsedT5 = parseL2dPak(t5Bytes);
     expect(parsedT5.pack.scale2x).toBe(true);
     expect(parsedT5.textures.length).toBe(L2D_TEX_SLOT_COUNT);
+    expect(t5Bytes.byteLength).toBeLessThan(640 * 1024);
 
     // Flipping a single payload byte must fail CRC-32 verification
     const corrupted = new Uint8Array(swBytes);
@@ -567,15 +587,12 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
       hw.pointerDown = 0;
       app.tick(2);
 
-      // Collapse menu via Hide button
+      // Collapse menu via Hide button — ArtMesh nodes must stay mounted with identical node IDs
+      meshNodeIds.clear();
       app.press("tab5-panel-hide");
       app.tick(2);
       expect(getLive2DStateSnapshot().tab5PanelOpen).toBe(false);
       expect(getLive2DStateSnapshot().stageOffsetX).toBe(140);
-
-      // ArtMesh nodes stay mounted with identical node IDs after collapsing
-      meshNodeIds.clear();
-      app.tick(2);
       expect([...meshNodeIds].sort((a, b) => a - b)).toEqual(initialIds);
 
       // Touching the top-right floating Menu pill (x=590, y=30) must NOT yank gaze
@@ -603,6 +620,185 @@ describe("Mika Live2D ArtMesh engine & Perceus-UI apps", () => {
       expect(getLive2DStateSnapshot().stageOffsetX).toBe(0);
     } finally {
       delete (globalThis as { m5?: unknown }).m5;
+    }
+  });
+
+  test("exponential damping stays frame-rate invariant and body stepped throttling skips idle lower-body redraws", () => {
+    const textures = Object.fromEntries(
+      MIKA_MESH_ORDER.map((k, i) => [MIKA_ART_MESHES[k].texture, i]),
+    );
+    const app = mountTest(stopwatchApp, { viewport: { w: 466, h: 466 }, tickHz: 60, textures });
+    let bodySubmits = 0;
+    const origSetMesh = globalThis.ui.setMesh;
+    const nodeIdsByLayer = new Map<number, number>();
+    let firstFrameCalls = 0;
+    globalThis.ui.setMesh = (id, tex, data) => {
+      if (firstFrameCalls < 12) {
+        nodeIdsByLayer.set(tex, id);
+        firstFrameCalls++;
+      }
+      if (tex === 1) bodySubmits++;
+      origSetMesh?.(id, tex, data);
+    };
+    setLive2DOptions({ imuEnabled: false, autoGaze: false });
+
+    // Frame 1 submits body; over 30 quiet frames, stepped throttling skips most redundant body submits
+    app.tick(30);
+    expect(bodySubmits).toBeGreaterThanOrEqual(1);
+    expect(bodySubmits).toBeLessThan(15);
+
+    // Frame-rate invariance: 1 step of 45ms (~22 FPS) must NOT saturate eyeBallX to target (1.0)
+    live2DTouchStart(360, 180);
+    stepLive2DEngine(45);
+    const eyeAfter22FpsStep = getLive2DStateSnapshot().eyeBallX;
+    expect(eyeAfter22FpsStep).toBeGreaterThan(0.35);
+    expect(eyeAfter22FpsStep).toBeLessThan(0.85);
+    live2DTouchEnd();
+  });
+
+  test("IMU vigorous shake triggers fall -> offscreen pause -> climb-up pout, while touch-hold prevents falling", () => {
+    const textures = Object.fromEntries(
+      MIKA_MESH_ORDER.map((k, i) => [MIKA_ART_MESHES[k].texture, i]),
+    );
+    const app = mountTest(stopwatchApp, { viewport: { w: 466, h: 466 }, tickHz: 60, textures });
+    globalThis.ui.setMesh = () => {};
+    setLive2DOptions({ imuEnabled: true, autoGaze: false });
+
+    const hw: Record<string, number> = { accelX: 0, accelY: -1, gyroX: 0, gyroY: 0 };
+    (globalThis as { m5?: unknown }).m5 = {
+      sync(setNum?: (name: string, val: number) => void) {
+        if (!setNum) return;
+        for (const k of Object.keys(hw)) setNum(k, hw[k]!);
+      },
+      request() {},
+    };
+
+    try {
+      app.tick(2);
+      // 1. Touch-hold protection ("holding onto the glass"): shaking while touching must NOT fall!
+      live2DTouchStart(188, 188);
+      for (let i = 0; i < 8; i++) {
+        hw.accelX = i % 2 === 0 ? 1.8 : -1.8;
+        hw.gyroY = i % 2 === 0 ? 280 : -280;
+        stepLive2DEngine(25);
+      }
+      expect(getLive2DStateSnapshot().gimmick).toBe("none");
+      expect(getLive2DStateSnapshot().dropY).toBeLessThan(0.05);
+      live2DTouchEnd();
+
+      // Clear cooldown & shake hands-free -> must trigger falling!
+      hw.accelX = 0;
+      hw.gyroY = 0;
+      for (let i = 0; i < 30; i++) stepLive2DEngine(30);
+      for (let i = 0; i < 10; i++) {
+        hw.accelX = i % 2 === 0 ? 1.9 : -1.9;
+        hw.gyroY = i % 2 === 0 ? 320 : -320;
+        stepLive2DEngine(25);
+        if (getLive2DStateSnapshot().gimmick === "falling") break;
+      }
+      expect(getLive2DStateSnapshot().gimmick).toBe("falling");
+
+      // Advance through falling -> fallen_wait -> climbing_pout -> recovery
+      hw.accelX = 0;
+      hw.gyroY = 0;
+      let sawOffscreen = false;
+      let sawPout = false;
+      for (let i = 0; i < 240; i++) {
+        stepLive2DEngine(30);
+        const s = getLive2DStateSnapshot();
+        if (s.gimmick === "fallen_wait" && s.dropY >= 1.1) sawOffscreen = true;
+        if (s.gimmick === "climbing_pout" && s.poutAmount > 0.75 && s.blush > 0.5) sawPout = true;
+      }
+      expect(sawOffscreen).toBe(true);
+      expect(sawPout).toBe(true);
+      expect(getLive2DStateSnapshot().gimmick).toBe("none");
+      expect(getLive2DStateSnapshot().dropY).toBeLessThan(0.01);
+    } finally {
+      delete (globalThis as { m5?: unknown }).m5;
+    }
+  });
+
+  test("hide-and-peek gimmick ducks below bezel, peeks eyes while glancing, and pops back up", () => {
+    const textures = Object.fromEntries(
+      MIKA_MESH_ORDER.map((k, i) => [MIKA_ART_MESHES[k].texture, i]),
+    );
+    const app = mountTest(stopwatchApp, { viewport: { w: 466, h: 466 }, tickHz: 60, textures });
+    globalThis.ui.setMesh = () => {};
+    setLive2DOptions({ imuEnabled: false, autoGaze: false });
+    app.tick(2);
+
+    triggerLive2DPeek();
+    expect(getLive2DStateSnapshot().gimmick).toBe("peeking");
+
+    let maxDrop = 0;
+    let sawPeekLeft = false;
+    let sawPeekRight = false;
+    for (let i = 0; i < 140; i++) {
+      stepLive2DEngine(30);
+      const s = getLive2DStateSnapshot();
+      if (s.dropY > maxDrop) maxDrop = s.dropY;
+      if (s.dropY > 0.35 && s.dropY < 0.60 && s.eyeBallX < -0.3) sawPeekLeft = true;
+      if (s.dropY > 0.35 && s.dropY < 0.60 && s.eyeBallX > 0.3) sawPeekRight = true;
+    }
+    expect(maxDrop).toBeGreaterThan(1.0);
+    expect(sawPeekLeft).toBe(true);
+    expect(sawPeekRight).toBe(true);
+    expect(getLive2DStateSnapshot().gimmick).toBe("none");
+    expect(getLive2DStateSnapshot().dropY).toBeLessThan(0.01);
+
+    // Direct fall helper also transitions cleanly into falling
+    triggerLive2DFall(-1);
+    expect(getLive2DStateSnapshot().gimmick).toBe("falling");
+  });
+
+  test("OP.setMeshCage offloads all face/hair/accessory layers with valid spec and params buffers", () => {
+    const textures = Object.fromEntries(
+      MIKA_MESH_ORDER.map((k, i) => [MIKA_ART_MESHES[k].texture, i]),
+    );
+    const app = mountTest(stopwatchApp, { viewport: { w: 466, h: 466 }, tickHz: 60, textures });
+    const cageCalls = new Map<number, { specLen: number; paramFloats: number; vcount: number; icount: number; basisCount: number; specId: number }>();
+    let setMeshCount = 0;
+    const uiAny = globalThis.ui as {
+      setMesh?: (id: number, tex: number, data: Uint8Array | ArrayBuffer) => void;
+      setMeshCage?: (id: number, tex: number, spec: Uint8Array, params: Uint8Array) => void;
+    };
+    uiAny.setMesh = (_id, tex, data) => {
+      if (tex >= 0 && (data instanceof Uint8Array ? data.byteLength : data.byteLength) > 0) {
+        setMeshCount++;
+      }
+    };
+    uiAny.setMeshCage = (id, tex, spec, params) => {
+      expect(tex).toBeGreaterThanOrEqual(0);
+      expect(spec.byteLength).toBeGreaterThan(16);
+      const dv = new DataView(spec.buffer, spec.byteOffset, spec.byteLength);
+      const vcount = dv.getUint16(0, true);
+      const icount = dv.getUint16(2, true);
+      const cols = dv.getUint8(4);
+      const rows = dv.getUint8(5);
+      const basisCount = dv.getUint8(6);
+      const specId = dv.getUint32(12, true);
+      expect(cols).toBe(3);
+      expect(rows).toBe(3);
+      expect(basisCount).toBeLessThanOrEqual(5);
+      expect(specId).toBeGreaterThan(0);
+      expect(spec.byteLength).toBe(16 + vcount * (28 + basisCount * 4) + icount * 2);
+      const expectedParamFloats = cols * rows * 2 + 2 + basisCount * 2 + 1;
+      expect(params.byteLength).toBe(expectedParamFloats * 4);
+      const pf = new Float32Array(params.buffer, params.byteOffset, expectedParamFloats);
+      for (let i = 0; i < expectedParamFloats; i++) {
+        expect(Number.isFinite(pf[i]!)).toBe(true);
+      }
+      cageCalls.set(id, { specLen: spec.byteLength, paramFloats: expectedParamFloats, vcount, icount, basisCount, specId });
+    };
+    try {
+      setLive2DOptions({ imuEnabled: false, autoGaze: false });
+      app.tick(2);
+      // All 10 visible steady-state face/hair/accessory layers (blush is culled when calm, body uses setMesh)
+      expect(cageCalls.size).toBe(10);
+      // Only body uses setMesh on steady open-eye frames
+      expect(setMeshCount).toBeLessThanOrEqual(2);
+    } finally {
+      delete uiAny.setMeshCage;
     }
   });
 });

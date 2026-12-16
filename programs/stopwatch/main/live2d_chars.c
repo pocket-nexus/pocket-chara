@@ -430,7 +430,7 @@ static bool apply_external_pak(m5_pocket_app *app, const char_entry_t *ce,
     off += 16;
     if (off + blen > total)
       break;
-    if (tex_slot < L2D_TEX_SLOT_COUNT && (psm == 2 || psm == 3)) {
+    if (tex_slot < L2D_TEX_SLOT_COUNT && (psm == 2 || psm == 3 || psm == 5)) {
       int32_t h = pocket_texture_upload(rt, p + off, blen, tw, th, psm);
       if (h >= 0) {
         s_ext_handles[tex_slot] = h;

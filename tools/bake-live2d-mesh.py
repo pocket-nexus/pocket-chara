@@ -491,10 +491,238 @@ def has_visible_pixels(im: Image.Image | None, alpha_thresh: int = 16, min_pixel
     return sum(hist[alpha_thresh + 1 :]) >= min_pixels
 
 
-def encode_pocket_pixels(im: Image.Image, psm: int) -> bytes:
-    """Encode an RGBA image into exact PocketJS texture bytes (PSM_4444=2 or PSM_8888=3)."""
+def _quantize_color_bins(
+    bins: list[tuple[int, int, int, int, int]],
+    budget: int,
+) -> list[tuple[int, int, int, int]]:
+    """Weighted 4D Median-Cut + 2-pass K-Means color quantizer on (r, g, b, a, count) bins."""
+    if not bins or budget <= 0:
+        return []
+    if len(bins) <= budget:
+        return [(r, g, b, a) for r, g, b, a, _ in bins]
+
+    WR, WG, WB, WA = 1.0, 1.25, 0.85, 1.8
+
+    def make_box(items: list[tuple[int, int, int, int, int]]):
+        min_r = min_g = min_b = min_a = 255
+        max_r = max_g = max_b = max_a = 0
+        total = 0
+        for r, g, b, a, cnt in items:
+            total += cnt
+            if r < min_r: min_r = r
+            if r > max_r: max_r = r
+            if g < min_g: min_g = g
+            if g > max_g: max_g = g
+            if b < min_b: min_b = b
+            if b > max_b: max_b = b
+            if a < min_a: min_a = a
+            if a > max_a: max_a = a
+        spans = (
+            (max_r - min_r) * WR,
+            (max_g - min_g) * WG,
+            (max_b - min_b) * WB,
+            (max_a - min_a) * WA,
+        )
+        axis = 0
+        best = spans[0]
+        for ax in (1, 2, 3):
+            if spans[ax] > best:
+                best = spans[ax]
+                axis = ax
+        return [items, total, best * math.sqrt(total), axis]
+
+    boxes = [make_box(list(bins))]
+    while len(boxes) < budget:
+        best_idx = -1
+        best_score = -1.0
+        for idx, bx in enumerate(boxes):
+            if len(bx[0]) > 1 and bx[2] > best_score:
+                best_score = bx[2]
+                best_idx = idx
+        if best_idx < 0:
+            break
+        bx = boxes[best_idx]
+        items = bx[0]
+        axis = bx[3]
+        items.sort(key=lambda c: c[axis])
+        half = bx[1] * 0.5
+        acc = 0
+        split = 1
+        for i in range(len(items) - 1):
+            acc += items[i][4]
+            if acc >= half:
+                split = i + 1
+                break
+        boxes[best_idx] = make_box(items[:split])
+        boxes.append(make_box(items[split:]))
+
+    # Initial weighted centroids
+    centroids: list[list[float]] = []
+    for bx in boxes:
+        sr = sg = sb = sa = st = 0.0
+        for r, g, b, a, cnt in bx[0]:
+            sr += r * cnt
+            sg += g * cnt
+            sb += b * cnt
+            sa += a * cnt
+            st += cnt
+        centroids.append([sr / st, sg / st, sb / st, sa / st])
+
+    # 2-pass weighted K-Means refinement
+    k = len(centroids)
+    for _ in range(2):
+        sums = [[0.0, 0.0, 0.0, 0.0, 0.0] for _ in range(k)]
+        for r, g, b, a, cnt in bins:
+            best_j = 0
+            best_d = 1e30
+            for j in range(k):
+                cj = centroids[j]
+                dr = (r - cj[0]) * WR
+                dg = (g - cj[1]) * WG
+                db = (b - cj[2]) * WB
+                da = (a - cj[3]) * WA
+                d = dr * dr + dg * dg + db * db + da * da
+                if d < best_d:
+                    best_d = d
+                    best_j = j
+            s = sums[best_j]
+            s[0] += r * cnt
+            s[1] += g * cnt
+            s[2] += b * cnt
+            s[3] += a * cnt
+            s[4] += cnt
+        for j in range(k):
+            sw = sums[j][4]
+            if sw > 0.0:
+                centroids[j][0] = sums[j][0] / sw
+                centroids[j][1] = sums[j][1] / sw
+                centroids[j][2] = sums[j][2] / sw
+                centroids[j][3] = sums[j][3] / sw
+
+    return [
+        (
+            max(0, min(255, int(round(c[0])))),
+            max(0, min(255, int(round(c[1])))),
+            max(0, min(255, int(round(c[2])))),
+            max(0, min(255, int(round(c[3])))),
+        )
+        for c in centroids
+    ]
+
+
+def quantize_rgba_to_sorted_t8(im: Image.Image) -> bytes:
+    """
+    Quantize an RGBA image into Alpha-sorted PocketJS PSM_T8 (1024-byte ABGR8888
+    CLUT + w*h index bytes):
+      - index 0              : transparent (a == 0)
+      - 1 .. opaque_end      : opaque (a == 255)
+      - opaque_end+1 .. 255  : semi-transparent anti-aliased edges (1..254)
+    """
     rgba = im.convert("RGBA")
     raw = rgba.tobytes()
+    n = len(raw) // 4
+    opaque_counts: dict[tuple[int, int, int, int], int] = {}
+    semi_counts: dict[tuple[int, int, int, int], int] = {}
+    opaque_px = 0
+    semi_px = 0
+
+    for i in range(0, len(raw), 4):
+        a = raw[i + 3]
+        if a == 0:
+            continue
+        key = (raw[i], raw[i + 1], raw[i + 2], a)
+        if a == 255:
+            opaque_px += 1
+            opaque_counts[key] = opaque_counts.get(key, 0) + 1
+        else:
+            semi_px += 1
+            semi_counts[key] = semi_counts.get(key, 0) + 1
+
+    opaque_bins = [(r, g, b, a, cnt) for (r, g, b, a), cnt in opaque_counts.items()]
+    semi_bins = [(r, g, b, a, cnt) for (r, g, b, a), cnt in semi_counts.items()]
+    total_slots = 255  # slot 0 reserved for transparent
+    if not opaque_bins:
+        opaque_budget = 0
+        semi_budget = total_slots
+    elif not semi_bins:
+        opaque_budget = total_slots
+        semi_budget = 0
+    else:
+        semi_share = max(min(len(semi_bins), 48), round((semi_px / (opaque_px + semi_px)) * total_slots))
+        semi_budget = min(len(semi_bins), min(total_slots - 1, semi_share))
+        opaque_budget = min(len(opaque_bins), total_slots - semi_budget)
+        leftover = total_slots - opaque_budget - semi_budget
+        if leftover > 0:
+            if len(opaque_bins) > opaque_budget:
+                opaque_budget = min(len(opaque_bins), opaque_budget + leftover)
+            else:
+                semi_budget = min(len(semi_bins), semi_budget + leftover)
+
+    opaque_colors = [(r, g, b, 255) for r, g, b, _ in _quantize_color_bins(opaque_bins, opaque_budget)]
+    semi_colors = [
+        (r, g, b, max(1, min(254, a)))
+        for r, g, b, a in _quantize_color_bins(semi_bins, semi_budget)
+    ]
+
+    out = bytearray(1024 + n)
+    opaque_start = 1
+    semi_start = opaque_start + len(opaque_colors)
+    for idx_off, (r, g, b, a) in enumerate(opaque_colors):
+        po = (opaque_start + idx_off) * 4
+        out[po] = r
+        out[po + 1] = g
+        out[po + 2] = b
+        out[po + 3] = 255
+    for idx_off, (r, g, b, a) in enumerate(semi_colors):
+        po = (semi_start + idx_off) * 4
+        out[po] = r
+        out[po + 1] = g
+        out[po + 2] = b
+        out[po + 3] = a
+
+    WR, WG, WB, WA = 1.0, 1.25, 0.85, 1.8
+    idx_cache: dict[tuple[int, int, int, int], int] = {}
+    for px_i in range(n):
+        o = px_i * 4
+        a = raw[o + 3]
+        if a == 0:
+            out[1024 + px_i] = 0
+            continue
+        key = (raw[o], raw[o + 1], raw[o + 2], a)
+        cached = idx_cache.get(key)
+        if cached is not None:
+            out[1024 + px_i] = cached
+            continue
+        r, g, b = key[0], key[1], key[2]
+        if a == 255:
+            pal_list = opaque_colors
+            base_idx = opaque_start
+        else:
+            pal_list = semi_colors
+            base_idx = semi_start
+        best_idx = base_idx
+        best_d = 1e30
+        for j, (pr, pg, pb, pa) in enumerate(pal_list):
+            dr = (r - pr) * WR
+            dg = (g - pg) * WG
+            db = (b - pb) * WB
+            da = (a - pa) * WA
+            d = dr * dr + dg * dg + db * db + da * da
+            if d < best_d:
+                best_d = d
+                best_idx = base_idx + j
+        idx_cache[key] = best_idx
+        out[1024 + px_i] = best_idx
+
+    return bytes(out)
+
+
+def encode_pocket_pixels(im: Image.Image, psm: int) -> bytes:
+    """Encode an RGBA image into exact PocketJS texture bytes (PSM_4444=2, PSM_8888=3, PSM_T8=5)."""
+    rgba = im.convert("RGBA")
+    raw = rgba.tobytes()
+    if psm == 5:
+        return quantize_rgba_to_sorted_t8(rgba)
     if psm == 3:
         return raw
     if psm == 2:
@@ -953,7 +1181,9 @@ def main():
         for x in range(W):
             if ha[x, y] >= 240 or ba[x, y] >= 240 or hfa[x, y] >= 240:
                 fa[x, y] = 255
-    k = max(3, int(round(W * 0.035 / 2)) | 1)
+    # Safety erosion (~4.2% of stage width) keeps the hollowed `hairBack` core
+    # completely behind headBase/body even at max ±21° head yaw/pitch & hair swing.
+    k = max(5, int(round(W * 0.042 / 2)) | 1)
     fg_occ = fg_occ.filter(ImageFilter.MinFilter(k)).filter(ImageFilter.MinFilter(k))
 
     acc_style_str = str(cfg.get("accStyle", "none"))
@@ -968,6 +1198,9 @@ def main():
         return build_occluded_pruned_grid_mesh(im, box_acc, 1, 1, None, pad_frac=0.035)
 
     # Layer export specs: (tex_slot, key, filename, image, size_1x, psm, builder_fn)
+    # All character layers use Alpha-sorted PSM_T8 (5): 1 B/px + 256-entry 8-bit
+    # ABGR CLUT -> full RGB565 color quality + 32-level Alpha5 + half the memory
+    # bandwidth of PSM_4444.
     mesh_specs = [
         (
             0,
@@ -975,16 +1208,16 @@ def main():
             f"{slug}_hair_back.png",
             c_hair_back,
             (128, 128),
-            2,
+            5,
             lambda im: build_occluded_pruned_grid_mesh(
                 im,
                 box_hair_back,
-                2,
                 3,
+                4,
                 fg_occ,
                 pad_frac=0.03,
-                x_splits=[0.0, 0.5, 1.0],
-                y_splits=[0.0, 0.16, 0.54, 1.0],
+                x_splits=[0.0, 0.34, 0.66, 1.0],
+                y_splits=[0.0, 0.16, 0.45, 0.77, 1.0],
             ),
         ),
         (
@@ -993,7 +1226,7 @@ def main():
             f"{slug}_body.png",
             c_body,
             (128, 64),
-            2,
+            5,
             lambda im: build_occluded_pruned_grid_mesh(im, box_body, 1, 2, None, pad_frac=0.035),
         ),
         (
@@ -1002,7 +1235,7 @@ def main():
             f"{slug}_head_base.png",
             c_head,
             (128, 128),
-            2,
+            5,
             lambda im: build_occluded_pruned_grid_mesh(im, box_head, 2, 2, None, pad_frac=0.035),
         ),
         (
@@ -1011,7 +1244,7 @@ def main():
             f"{slug}_blush.png",
             blush,
             (64, 32),
-            2,
+            5,
             lambda im: build_split_subquads_mesh(im, blush_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=14, pad=2),
         ),
         (
@@ -1020,7 +1253,7 @@ def main():
             f"{slug}_eye_sclera.png",
             eye_sclera,
             (128, 64),
-            2,
+            5,
             lambda im: build_split_subquads_mesh(im, eye_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=16, pad=2),
         ),
         (
@@ -1029,7 +1262,7 @@ def main():
             f"{slug}_eye_iris.png",
             eye_iris,
             (128, 64),
-            2,
+            5,
             lambda im: build_split_subquads_mesh(im, eye_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=16, pad=2),
         ),
         (
@@ -1038,7 +1271,7 @@ def main():
             f"{slug}_eye_lash.png",
             eye_lash,
             (128, 64),
-            2,
+            5,
             lambda im: build_split_subquads_mesh(
                 im,
                 eye_box,
@@ -1055,7 +1288,7 @@ def main():
             f"{slug}_mouth_calm.png",
             mouth_calm,
             (64, 64),
-            2,
+            5,
             lambda im: build_split_subquads_mesh(
                 im,
                 mouth_box,
@@ -1072,7 +1305,7 @@ def main():
             f"{slug}_hair_left.png",
             c_hair_left,
             (64, 128),
-            2,
+            5,
             lambda im: build_silhouette_strip_mesh(im, box_hair_left, 1, 2, pad_frac=0.04),
         ),
         (
@@ -1081,7 +1314,7 @@ def main():
             f"{slug}_hair_right.png",
             c_hair_right,
             (64, 128),
-            2,
+            5,
             lambda im: build_silhouette_strip_mesh(im, box_hair_right, 1, 2, pad_frac=0.04),
         ),
         (
@@ -1090,8 +1323,8 @@ def main():
             f"{slug}_hair_front.png",
             c_hair_front,
             (128, 128),
-            2,
-            lambda im: build_occluded_pruned_grid_mesh(im, box_hair_front, 2, 1, None, pad_frac=0.035),
+            5,
+            lambda im: build_occluded_pruned_grid_mesh(im, box_hair_front, 2, 1, None, pad_frac=0.03),
         ),
         (
             11,
@@ -1099,21 +1332,21 @@ def main():
             f"{slug}_accessory.png",
             c_acc if acc_style_code != 0 else None,
             (128, 64),
-            2,
+            5,
             build_acc_mesh,
         ),
     ]
 
     extra_textures = [
-        (12, f"{slug}_eyes_happy.png", eyes_happy, (128, 64), 2),
-        (13, f"{slug}_eyes_blink.png", eyes_blink, (128, 64), 2),
-        (14, f"{slug}_mouth_happy.png", mouth_happy, (64, 64), 2),
-        (15, f"{slug}_mouth_surprised.png", mouth_surprised, (64, 64), 2),
-        (16, f"{slug}_mouth_shy.png", mouth_shy, (64, 64), 2),
+        (12, f"{slug}_eyes_happy.png", eyes_happy, (128, 64), 5),
+        (13, f"{slug}_eyes_blink.png", eyes_blink, (128, 64), 5),
+        (14, f"{slug}_mouth_happy.png", mouth_happy, (64, 64), 5),
+        (15, f"{slug}_mouth_surprised.png", mouth_surprised, (64, 64), 5),
+        (16, f"{slug}_mouth_shy.png", mouth_shy, (64, 64), 5),
     ]
     particle_textures = [
-        ("particle_heart.png", p_heart, (32, 32), 2),
-        ("particle_star.png", p_star, (32, 32), 2),
+        ("particle_heart.png", p_heart, (32, 32), 5),
+        ("particle_star.png", p_star, (32, 32), 5),
     ]
 
     images_manifest: dict[str, dict] = {}
@@ -1149,8 +1382,7 @@ def main():
         pak_tex_2x.append((tex_slot, psm, im_2x))
 
         images_manifest[f"images/{fname}"] = {"psm": psm, "linear": False}
-        bpp = 4 if psm == 3 else 2
-        total_psram_1x += sz[0] * sz[1] * bpp
+        total_psram_1x += (1024 + sz[0] * sz[1]) if psm == 5 else sz[0] * sz[1] * (4 if psm == 3 else 2)
         mesh = builder(im)
         mesh["texture"] = fname
         mesh["texSlot"] = tex_slot
@@ -1178,8 +1410,7 @@ def main():
         pak_tex_2x.append((tex_slot, psm, im_2x))
         expr_mask |= 1 << (tex_slot - 12)
         images_manifest[f"images/{fname}"] = {"psm": psm, "linear": False}
-        bpp = 4 if psm == 3 else 2
-        total_psram_1x += sz[0] * sz[1] * bpp
+        total_psram_1x += (1024 + sz[0] * sz[1]) if psm == 5 else sz[0] * sz[1] * (4 if psm == 3 else 2)
 
     for fname, im, sz, psm in particle_textures:
         save_dual(im, sz, out_1x, out_2x, out_dual, fname)

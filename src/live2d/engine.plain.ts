@@ -63,7 +63,8 @@ import {
 } from "../shared/pak_bridge.plain";
 
 export type Live2DMood = "calm" | "happy" | "wink" | "shy" | "surprised" | "sleepy";
-export type Live2DMotion = "none" | "nod" | "tilt" | "breeze" | "bounce";
+export type Live2DMotion = "none" | "nod" | "tilt" | "breeze" | "bounce" | "fall" | "peek";
+export type Live2DGimmick = "none" | "falling" | "fallen_wait" | "climbing_pout" | "peeking";
 export type Live2DTrackingMode = "off" | "imu" | "face";
 
 const MOOD_LIST: readonly Live2DMood[] = [
@@ -96,6 +97,11 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+/** Frame-rate-independent continuous exponential smoothing factor (never saturates to 1 at 20-30 FPS). */
+function expRate(dt: number, k: number): number {
+  return 1.0 - Math.exp(-dt * k);
+}
+
 // ---------------------------------------------------------------------------
 // Cubism-Style 3x3 Master Head Warp Deformer Lattice (9 control points)
 // ---------------------------------------------------------------------------
@@ -117,32 +123,18 @@ const LATTICE_Z0: number[] = new Array(9).fill(0);
 const warpGridX: number[] = new Array(9).fill(0);
 const warpGridY: number[] = new Array(9).fill(0);
 
-function rebuildLatticeForRig(cfg: CharacterRigConfig, pack?: CharacterPackSpec): void {
+function rebuildLatticeForRig(cfg: CharacterRigConfig, _pack?: CharacterPackSpec): void {
   const hcx = cfg.headCx;
   const hcy = cfg.headCy;
   const hrx = cfg.headRx;
   const hry = cfg.headRy;
 
-  let minX = hcx - hrx * 2.05;
-  let maxX = hcx + hrx * 2.05;
-  let minY = hcy - hry * 2.05;
-  let maxY = hcy + hry * 2.05;
-
-  if (pack) {
-    for (let s = 0; s < pack.meshes.length; s++) {
-      if (s === 1) continue; // body uses BodyDeformer, not head lattice
-      const m = pack.meshes[s];
-      if (!m || m.vertexCount <= 0) continue;
-      const b = m.box;
-      if (b[0] < minX) minX = b[0];
-      if (b[2] > maxX) maxX = b[2];
-      if (b[1] < minY) minY = b[1];
-      if (b[3] > maxY) maxY = b[3];
-    }
-  }
-
-  const halfSpanX = Math.max(hrx * 2.05, Math.max(hcx - minX, maxX - hcx) + 0.03);
-  const halfSpanY = Math.max(hry * 2.05, Math.max(hcy - minY, maxY - hcy) + 0.03);
+  // Tight head-focused 3x3 lattice (~1.48x head radii): keeps the face, eyes,
+  // cheeks, and mouth spanning the rich central spherical curvature instead of
+  // collapsing into a flat linear patch, while outer long-hair vertices
+  // smoothly extrapolate from the outer lattice cells with zero folding.
+  const halfSpanX = Math.max(0.24, hrx * 1.48);
+  const halfSpanY = Math.max(0.26, hry * 1.48);
   latticeX0 = hcx - halfSpanX;
   latticeStepX = halfSpanX;
   latticeInvX = 1.0 / latticeStepX;
@@ -159,7 +151,7 @@ function rebuildLatticeForRig(cfg: CharacterRigConfig, pack?: CharacterPackSpec)
       const idx = row * LATTICE_N + col;
       LATTICE_UX[idx] = ux;
       LATTICE_UY[idx] = uy;
-      LATTICE_Z0[idx] = 1.0 / (1.0 + 0.58 * (ux * ux + uy * uy)) - 0.42;
+      LATTICE_Z0[idx] = 1.0 / (1.0 + 0.62 * (ux * ux + uy * uy)) - 0.40;
     }
   }
 }
@@ -167,6 +159,7 @@ function rebuildLatticeForRig(cfg: CharacterRigConfig, pack?: CharacterPackSpec)
 rebuildLatticeForRig(activeRig, activePack);
 
 interface MeshBufferSlot {
+  readonly layerIdx: number;
   readonly key: MikaMeshKey;
   spec: CharacterMeshLayer;
   readonly debugName: string;
@@ -177,11 +170,28 @@ interface MeshBufferSlot {
   dv: DataView;
   bytes: Uint8Array;
   f32: Float32Array;
+  cageSpecBytes: Uint8Array;
+  cageBasisCount: number;
   hairLen: number;
   nodeId: number;
   texHandle: number;
   cleared: boolean;
 }
+
+// Pre-allocated dynamic parameter buffer for generic `OP.setMeshCage` (spec op 65):
+//   gridXY[9*2] (18 f32) + offXY (2 f32) + basisXY[max 5*2] (10 f32) + clampMaxY (1 f32) = 31 f32 (124 B)
+const CAGE_PARAMS_MAX_FLOATS = 31;
+const cageParamsBuf = new ArrayBuffer(CAGE_PARAMS_MAX_FLOATS * 4);
+const cageParamsF32 = new Float32Array(cageParamsBuf);
+const cageParamsSlices: Uint8Array[] = [
+  new Uint8Array(cageParamsBuf, 0, (18 + 2 + 0 + 1) * 4),
+  new Uint8Array(cageParamsBuf, 0, (18 + 2 + 2 + 1) * 4),
+  new Uint8Array(cageParamsBuf, 0, (18 + 2 + 4 + 1) * 4),
+  new Uint8Array(cageParamsBuf, 0, (18 + 2 + 6 + 1) * 4),
+  new Uint8Array(cageParamsBuf, 0, (18 + 2 + 8 + 1) * 4),
+  new Uint8Array(cageParamsBuf, 0, (18 + 2 + 10 + 1) * 4),
+];
+let nextCageSpecId = 1;
 
 // Single-eye wink overlay node (`mika-eyeBlink`) & pre-baked per-eye lash geometry
 // Zero per-frame allocations: rebuilt only when character geometry loads!
@@ -356,6 +366,8 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
     slot.dv = new DataView(slot.buffer);
     slot.bytes = EMPTY_BYTES;
     slot.f32 = new Float32Array(0);
+    slot.cageSpecBytes = EMPTY_BYTES;
+    slot.cageBasisCount = 0;
     return;
   }
   const byteLen = 8 + vc * 16 + ic * 2;
@@ -389,8 +401,10 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
     const fy = (ry - latticeY0) * latticeInvY;
     const ix = fx < 0 ? 0 : fx >= 2 ? 1 : fx | 0;
     const iy = fy < 0 ? 0 : fy >= 2 ? 1 : fy | 0;
-    const tx = clamp(fx - ix, 0, 1);
-    const ty = clamp(fy - iy, 0, 1);
+    // Allow smooth linear extrapolation outside [0..1] for long back-hair ends
+    // while keeping weights summing identically to 1.0.
+    const tx = clamp(fx - ix, -0.75, 1.75);
+    const ty = clamp(fy - iy, -0.75, 1.75);
     const omx = 1.0 - tx;
     const omy = 1.0 - ty;
     cellIdx[i] = iy * LATTICE_N + ix;
@@ -414,6 +428,7 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
   slot.dv = dv;
   slot.bytes = bytes;
   slot.f32 = f32;
+  buildCageSpecForSlot(slot, spec, rv, cellIdx, cellW);
   if (slot.key === "eyeLash") {
     const lLen = 8 + vc * 16 + eyeLashLeftIdx.length * 2;
     const rLen = 8 + vc * 16 + eyeLashRightIdx.length * 2;
@@ -422,10 +437,215 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
   }
 }
 
+/**
+ * Pre-bake static per-vertex cage weights and linear basis scalars for generic
+ * `ui.setMeshCage` (spec op 65) once on character load so steady-state frames
+ * execute zero per-vertex loops in JS.
+ */
+function buildCageSpecForSlot(
+  slot: MeshBufferSlot,
+  spec: CharacterMeshLayer,
+  rv: number[],
+  cellIdx: number[],
+  cellW: number[],
+): void {
+  const sIdx = slot.layerIdx;
+  const vc = spec.vertexCount;
+  const ic = spec.indexCount;
+  if (sIdx === 1 || vc <= 0 || ic <= 0) {
+    slot.cageSpecBytes = EMPTY_BYTES;
+    slot.cageBasisCount = 0;
+    return;
+  }
+
+  let basisCount = 0;
+  let cageFlags = 0;
+  if (sIdx === 0) {
+    basisCount = 4;
+    cageFlags = 1;
+  } else if (sIdx === 2) {
+    basisCount = 2;
+  } else if (sIdx === 3 || sIdx === 6) {
+    basisCount = 0;
+  } else if (sIdx === 4) {
+    basisCount = 2;
+  } else if (sIdx === 5) {
+    basisCount = 4;
+  } else if (sIdx === 7) {
+    basisCount = 3;
+  } else if (sIdx === 8 || sIdx === 9) {
+    basisCount = 5;
+    cageFlags = 1;
+  } else if (sIdx === 10) {
+    basisCount = 2;
+    cageFlags = 1;
+  } else if (sIdx === 11) {
+    basisCount = 3;
+  }
+
+  const vertStride = 28 + basisCount * 4;
+  const totalBytes = 16 + vc * vertStride + ic * 2;
+  const buf = new ArrayBuffer(totalBytes);
+  const dv = new DataView(buf);
+  const specId = (nextCageSpecId = (nextCageSpecId + 1) >>> 0 || 1);
+
+  dv.setUint16(0, vc, true);
+  dv.setUint16(2, ic, true);
+  dv.setUint8(4, LATTICE_N);
+  dv.setUint8(5, LATTICE_N);
+  dv.setUint8(6, basisCount);
+  dv.setUint8(7, cageFlags);
+  dv.setUint32(8, 0, true);
+  dv.setUint32(12, specId, true);
+
+  const headCx = activeRig.headCx;
+  const headRx = activeRig.headRx;
+  const eyeCenterY = activeRig.eyeCenterY;
+  const irisCenterY = activeRig.irisCenterY;
+  const mouthCenterY = activeRig.mouthCenterY;
+  const accStyle = activeRig.accStyle;
+  const accSplitL = activeRig.accSplitL;
+  const accSplitR = activeRig.accSplitR;
+  const accEarSeamY = activeRig.accEarSeamY;
+  const accAhogeSeamY = activeRig.accAhogeSeamY;
+  const accEarSpan = Math.max(0.08, accEarSeamY - (spec.box[1] ?? 0.05));
+  const invAccEarSpan = 1.0 / accEarSpan;
+  const accAhogeSpan = Math.max(0.05, accAhogeSeamY - (spec.box[1] ?? 0.03));
+  const invAccAhogeSpan = 1.0 / accAhogeSpan;
+  const invMouthHalfW = 1.0 / mouthHalfW;
+  const cheekYLo = eyeCenterY + 0.01;
+  const cheekYHi = mouthCenterY + 0.10;
+  const invCheekYSpan = 1.0 / Math.max(0.06, cheekYHi - cheekYLo);
+  const invCheekXSpan = 1.0 / Math.max(0.08, headRx * 0.72);
+
+  for (let i = 0; i < vc; i++) {
+    const i6 = i * 6;
+    const rx = rv[i6]!;
+    const ry = rv[i6 + 1]!;
+    const u = rv[i6 + 2]!;
+    const v = rv[i6 + 3]!;
+    const gx = rv[i6 + 4]!;
+    const gy = rv[i6 + 5]!;
+    const wBase = i << 2;
+    const off = 16 + i * vertStride;
+
+    dv.setFloat32(off, u, true);
+    dv.setFloat32(off + 4, v, true);
+    dv.setUint16(off + 8, cellIdx[i]!, true);
+    dv.setUint16(off + 10, 0, true);
+    dv.setFloat32(off + 12, cellW[wBase]!, true);
+    dv.setFloat32(off + 16, cellW[wBase + 1]!, true);
+    dv.setFloat32(off + 20, cellW[wBase + 2]!, true);
+    dv.setFloat32(off + 24, cellW[wBase + 3]!, true);
+
+    if (sIdx === 0) {
+      if (gy <= 0.14) {
+        dv.setFloat32(off + 28, 0, true);
+        dv.setFloat32(off + 32, 0, true);
+        dv.setFloat32(off + 36, 0, true);
+        dv.setFloat32(off + 40, 0, true);
+      } else {
+        const t = (gy - 0.14) * 1.1627906976744187;
+        const t2 = t * t;
+        dv.setFloat32(off + 28, t, true);
+        dv.setFloat32(off + 32, t2, true);
+        dv.setFloat32(off + 36, t2 * t, true);
+        dv.setFloat32(off + 40, (gx - 0.5) * t2, true);
+      }
+    } else if (sIdx === 2) {
+      let b0 = 0;
+      let b1 = 0;
+      if (ry > cheekYLo && ry < cheekYHi) {
+        const dxC = rx - headCx;
+        const absDx = dxC < 0 ? -dxC : dxC;
+        if (absDx > 0.03) {
+          const yNorm = clamp((ry - cheekYLo) * invCheekYSpan, 0, 1);
+          const cheekMask = Math.sin(yNorm * Math.PI);
+          const cheekSide = clamp((absDx - 0.03) * invCheekXSpan, 0, 1);
+          const puffW = cheekMask * cheekSide;
+          b0 = puffW * (dxC >= 0 ? 1.0 : -1.0);
+          b1 = puffW * 0.25;
+        }
+      }
+      dv.setFloat32(off + 28, b0, true);
+      dv.setFloat32(off + 32, b1, true);
+    } else if (sIdx === 4) {
+      const isLeft = gx < 0.5;
+      const dyBase = eyeCenterY - ry;
+      dv.setFloat32(off + 28, isLeft ? dyBase : 0, true);
+      dv.setFloat32(off + 32, isLeft ? 0 : dyBase, true);
+    } else if (sIdx === 5) {
+      const isLeft = gx < 0.5;
+      const dyBase = irisCenterY - ry;
+      dv.setFloat32(off + 28, isLeft ? 1.0 : 0.0, true);
+      dv.setFloat32(off + 32, isLeft ? 0.0 : 1.0, true);
+      dv.setFloat32(off + 36, isLeft ? dyBase : 0.0, true);
+      dv.setFloat32(off + 40, isLeft ? 0.0 : dyBase, true);
+    } else if (sIdx === 7) {
+      let uNorm = (gx - mouthMidGx) * invMouthHalfW;
+      if (uNorm < -1.0) uNorm = -1.0;
+      else if (uNorm > 1.0) uNorm = 1.0;
+      dv.setFloat32(off + 28, rx - mouthMidStageX, true);
+      dv.setFloat32(off + 32, ry - mouthCenterY, true);
+      dv.setFloat32(off + 36, -(uNorm * uNorm), true);
+    } else if (sIdx === 8 || sIdx === 9) {
+      const isLeftLock = sIdx === 8;
+      dv.setFloat32(off + 28, gy, true);
+      if (gy <= 0.14) {
+        dv.setFloat32(off + 32, 0, true);
+        dv.setFloat32(off + 36, 0, true);
+        dv.setFloat32(off + 40, 0, true);
+        dv.setFloat32(off + 44, 0, true);
+      } else {
+        const t = (gy - 0.14) * 1.1627906976744187;
+        const t2 = t * t;
+        const outerEdge = isLeftLock ? 1.0 - gx : gx;
+        const sideDir = isLeftLock ? -1.0 : 1.0;
+        dv.setFloat32(off + 32, t, true);
+        dv.setFloat32(off + 36, t2, true);
+        dv.setFloat32(off + 40, t2 * t, true);
+        dv.setFloat32(off + 44, sideDir * outerEdge * t, true);
+      }
+    } else if (sIdx === 10) {
+      dv.setFloat32(off + 28, gy, true);
+      if (gy <= 0.14) {
+        dv.setFloat32(off + 32, 0, true);
+      } else {
+        const t = (gy - 0.14) * 1.1627906976744187;
+        dv.setFloat32(off + 32, t * t, true);
+      }
+    } else if (sIdx === 11) {
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
+      if (accStyle === ACC_STYLE_CAT_EARS_AHOGE || accStyle === ACC_STYLE_EARS_ONLY) {
+        if (gx < accSplitL) {
+          b0 = clamp((accEarSeamY - ry) * invAccEarSpan, 0, 1);
+        } else if (gx > accSplitR) {
+          b1 = clamp((accEarSeamY - ry) * invAccEarSpan, 0, 1);
+        } else if (accStyle === ACC_STYLE_CAT_EARS_AHOGE) {
+          b2 = clamp((accAhogeSeamY - ry) * invAccAhogeSpan, 0, 1);
+        }
+      }
+      dv.setFloat32(off + 28, b0, true);
+      dv.setFloat32(off + 32, b1, true);
+      dv.setFloat32(off + 36, b2, true);
+    }
+  }
+
+  const idxOff = 16 + vc * vertStride;
+  for (let i = 0; i < ic; i++) {
+    dv.setUint16(idxOff + i * 2, spec.indices[i]!, true);
+  }
+  slot.cageSpecBytes = new Uint8Array(buf);
+  slot.cageBasisCount = basisCount;
+}
+
 function createMeshSlot(layerIdx: number): MeshBufferSlot {
   const key = LIVE2D_LAYER_KEYS[layerIdx]!;
   const spec = activePack.meshes[layerIdx]!;
   const slot: MeshBufferSlot = {
+    layerIdx,
     key,
     spec,
     debugName: `mika-${key}`,
@@ -436,6 +656,8 @@ function createMeshSlot(layerIdx: number): MeshBufferSlot {
     dv: new DataView(new ArrayBuffer(0)),
     bytes: EMPTY_BYTES,
     f32: new Float32Array(0),
+    cageSpecBytes: EMPTY_BYTES,
+    cageBasisCount: 0,
     hairLen: 0.5,
     nodeId: 0,
     texHandle: -1,
@@ -505,10 +727,36 @@ const rig = {
   touchNormX: 0, // [-1..1] relative to face center
   touchNormY: 0,
 
-  // Low-pass filtered IMU tilt + adaptive upright pitch baseline
+  // Low-pass filtered IMU tilt + adaptive upright pitch baseline + shake detector
   imuSmoothX: 0,
   imuSmoothY: 0,
   imuBaseY: 0,
+  imuPrevRawX: 0,
+  imuPrevRawY: 0,
+  imuRawInit: false,
+  imuShakeEnergy: 0,
+  imuShakeCooldown: 0,
+
+  // Interactive ita-bag / companion gimmick state machine
+  // (IMU shake-fall -> off-screen pause -> climb-up pout, plus hide-and-peek!)
+  gimmick: "none" as Live2DGimmick,
+  gimmickTime: 0,
+  fallDir: 1,
+  dropY: 0,      // normalized stage drop (0 = upright, ~0.46 = peek, ~1.18 = fallen off bottom)
+  fallX: 0,      // normalized horizontal tumble shift
+  fallRoll: 0,   // extra rigid roll (rad) during tumble/fall
+  poutAmount: 0, // 0..1 grumpy puffed-cheek pout overlay after climbing back up
+  offscreenCleared: false,
+
+  // Quantized torso cache for stepped body throttling (skips redundant lower-screen damage)
+  bodyCacheValid: false,
+  bodyQx: 0,
+  bodyQy: 0,
+  bodyQz: 0,
+  bodyQb: 0,
+  bodyQDrop: 0,
+  bodyQFallX: 0,
+  bodyQFallR: 0,
 
   // Smooth front-camera face tracking (Tab5 SC2356/SC202CS + ESP-DL)
   faceSmoothX: 0,
@@ -654,6 +902,8 @@ export function loadLive2DCharacterPack(
   texMouthShy = -1;
   texturesBound = false;
   rig.lastBlushOpacity = -1;
+  rig.bodyCacheValid = false;
+  rig.offscreenCleared = false;
   rig.bounceYV -= 0.24;
   localCharGen++;
 }
@@ -666,6 +916,7 @@ export function configureLive2DStage(stagePx: number, offsetX = 45, offsetY = 90
   rig.stagePx = stagePx > 0 ? stagePx : 376;
   rig.stageOffsetX = offsetX;
   rig.stageOffsetY = offsetY;
+  rig.bodyCacheValid = false;
 }
 
 export function setLive2DDrawerOpen(open: boolean): void {
@@ -681,6 +932,7 @@ export function setLive2DTab5PanelOpen(open: boolean): void {
   if (rig.stagePx === 360) {
     rig.stageOffsetX = open ? 0 : 140;
   }
+  rig.bodyCacheValid = false;
   rig.touchActive = false;
   hwPointerBlocked = true;
 }
@@ -723,6 +975,20 @@ export function resetLive2DEngine(): void {
   rig.imuSmoothX = 0;
   rig.imuSmoothY = 0;
   rig.imuBaseY = 0;
+  rig.imuPrevRawX = 0;
+  rig.imuPrevRawY = 0;
+  rig.imuRawInit = false;
+  rig.imuShakeEnergy = 0;
+  rig.imuShakeCooldown = 0;
+  rig.gimmick = "none";
+  rig.gimmickTime = 0;
+  rig.fallDir = 1;
+  rig.dropY = 0;
+  rig.fallX = 0;
+  rig.fallRoll = 0;
+  rig.poutAmount = 0;
+  rig.offscreenCleared = false;
+  rig.bodyCacheValid = false;
   rig.faceEnabled = false;
   rig.faceSmoothX = 0;
   rig.faceSmoothY = 0;
@@ -796,7 +1062,48 @@ export function cycleLive2DMoodCode(dir: number): number {
   return next;
 }
 
+export function triggerLive2DFall(dir = 1): void {
+  rig.gimmick = "falling";
+  rig.gimmickTime = 0;
+  rig.fallDir = dir < 0 ? -1 : 1;
+  rig.imuShakeEnergy = 0;
+  rig.imuShakeCooldown = 4.5;
+  rig.motion = "none";
+  rig.motionTime = 0;
+  rig.motionDuration = 0;
+  rig.poutAmount = 0;
+  // Startled hair whip & upward jolt right before tumbling off the bottom edge
+  rig.bounceYV -= 0.55;
+  rig.earTwitchV -= 6.0;
+  rig.ahogeV += rig.fallDir * 8.5;
+  rig.hairL0V += rig.fallDir * 5.2;
+  rig.hairR0V += rig.fallDir * 5.2;
+  rig.hairB0V += rig.fallDir * 4.5;
+  rig.bangsV += rig.fallDir * 4.8;
+  hwVibrate(24, 65);
+  hwTone(780, 0.045);
+}
+
+export function triggerLive2DPeek(): void {
+  rig.gimmick = "peeking";
+  rig.gimmickTime = 0;
+  rig.motion = "none";
+  rig.motionTime = 0;
+  rig.motionDuration = 0;
+  rig.poutAmount = 0;
+  rig.bounceYV += 0.25;
+  hwVibrate(12, 36);
+}
+
 export function triggerLive2DMotion(motion: Live2DMotion): void {
+  if (motion === "fall") {
+    triggerLive2DFall(rig.angleX < -0.05 ? -1 : 1);
+    return;
+  }
+  if (motion === "peek") {
+    triggerLive2DPeek();
+    return;
+  }
   rig.motion = motion;
   rig.motionTime = 0;
   if (motion === "nod") rig.motionDuration = 0.95;
@@ -1008,13 +1315,42 @@ function ensureHostBindings(): void {
 function submitMeshes(): void {
   const ui = getHostUi();
   if (!ui || typeof ui.setMesh !== "function") return;
+  const hasMeshCage = typeof ui.setMeshCage === "function";
   ensureHostBindings();
 
   const S = rig.stagePx;
+  const dropY = rig.dropY;
+  const fallX = rig.fallX;
+  const fallRoll = rig.fallRoll;
+  const pout = rig.poutAmount;
 
-  const isSleepy = rig.mood === "sleepy";
-  const isHappy = rig.mood === "happy";
-  const isWink = rig.mood === "wink";
+  // When completely tumbled/hidden below the bottom edge, clear all meshes once
+  // so zero triangles are rasterized during the off-screen pause.
+  if (dropY >= 1.14) {
+    if (!rig.offscreenCleared) {
+      for (let i = 0; i < LAYER_COUNT; i++) {
+        const slot = slots[i]!;
+        if (slot.nodeId > 0 && !slot.cleared) {
+          ui.setMesh(slot.nodeId, -1, EMPTY_BYTES);
+          slot.cleared = true;
+        }
+      }
+      if (eyeBlinkNodeId > 0 && !eyeBlinkCleared) {
+        ui.setMesh(eyeBlinkNodeId, -1, EMPTY_BYTES);
+        eyeBlinkCleared = true;
+      }
+      rig.offscreenCleared = true;
+      rig.bodyCacheValid = false;
+    }
+    return;
+  }
+  rig.offscreenCleared = false;
+
+  const isFalling = rig.gimmick === "falling";
+  const isPouting = pout > 0.15;
+  const isSleepy = !isFalling && !isPouting && rig.mood === "sleepy";
+  const isHappy = !isFalling && !isPouting && rig.mood === "happy";
+  const isWink = !isFalling && !isPouting && rig.mood === "wink";
   const bothClosed = isSleepy || (rig.leftEyeOpen < 0.16 && rig.rightEyeOpen < 0.16);
   const hideOpenEyeBalls = isHappy || bothClosed;
 
@@ -1024,6 +1360,13 @@ function submitMeshes(): void {
   const cosZ = Math.cos(az);
   const sinZ = Math.sin(az);
   const breathY = -rig.breath * 0.009;
+
+  const hasStageTumble = dropY > 0.0005 || fallX > 0.0005 || fallX < -0.0005 || fallRoll > 0.0005 || fallRoll < -0.0005;
+  const cosFR = hasStageTumble ? Math.cos(fallRoll) : 1.0;
+  const sinFR = hasStageTumble ? Math.sin(fallRoll) : 0.0;
+  const totalHairCosZ = hasStageTumble ? Math.cos(az + fallRoll) : cosZ;
+  const totalHairSinZ = hasStageTumble ? Math.sin(az + fallRoll) : sinZ;
+  const maxHairY = hasStageTumble ? (1.0 + dropY + 0.5) * S : S;
 
   const headCx = activeRig.headCx;
   const headCy = activeRig.headCy;
@@ -1079,7 +1422,7 @@ function submitMeshes(): void {
 
   // Exact neck-pivot projection so (headCx, neckY) stays fixed under any yaw/pitch
   const neckUy = (neckY - headCy) / headRy;
-  const neckZ0 = 1.0 / (1.0 + 0.58 * neckUy * neckUy) - 0.42;
+  const neckZ0 = 1.0 / (1.0 + 0.62 * neckUy * neckUy) - 0.40;
   const neckX1 = neckZ0 * sinY;
   const neckZ1 = neckZ0 * cosY;
   const neckY2 = neckUy * cosP + neckZ1 * sinP;
@@ -1104,8 +1447,23 @@ function submitMeshes(): void {
     const persp = 1.0 / (1.0 - 0.11 * z2);
     const lx = x1 * headRx * persp - neckProjLx;
     const ly = y2 * headRy * persp - neckProjLy;
-    wgX[c] = (baseHeadX + (lx * cosZ - ly * sinZ)) * S;
-    wgY[c] = (baseHeadY + (lx * sinZ + ly * cosZ)) * S;
+    let gx = baseHeadX + (lx * cosZ - ly * sinZ);
+    let gy = baseHeadY + (lx * sinZ + ly * cosZ);
+    if (hasStageTumble) {
+      const tx = gx - headCx;
+      const ty = gy - 0.85;
+      gx = headCx + (tx * cosFR - ty * sinFR) + fallX;
+      gy = 0.85 + (tx * sinFR + ty * cosFR) + dropY;
+    }
+    wgX[c] = gx * S;
+    wgY[c] = gy * S;
+  }
+
+  if (hasMeshCage) {
+    for (let c = 0; c < 9; c++) {
+      cageParamsF32[c * 2] = wgX[c]!;
+      cageParamsF32[c * 2 + 1] = wgY[c]!;
+    }
   }
 
   // Head-center 2x2 Jacobian at c=4 (col=1, row=1) in screen-px per stage-unit
@@ -1117,8 +1475,10 @@ function submitMeshes(): void {
   const jacYy = (wgY[7]! - wgY[1]!) * inv2StepY;
 
   // Hoist per-frame layer relief derivative vectors (dz -> screen pixels)
-  const dzUnitX = (sinY * rxCosZ - cosY * sinP * rySinZ) * S;
-  const dzUnitY = (sinY * rxSinZ + cosY * sinP * ryCosZ) * S;
+  const rawDzX = (sinY * rxCosZ - cosY * sinP * rySinZ) * S;
+  const rawDzY = (sinY * rxSinZ + cosY * sinP * ryCosZ) * S;
+  const dzUnitX = hasStageTumble ? rawDzX * cosFR - rawDzY * sinFR : rawDzX;
+  const dzUnitY = hasStageTumble ? rawDzX * sinFR + rawDzY * cosFR : rawDzY;
 
   // Hoist frequently accessed rig values into locals to avoid repeated property lookups
   const leftEO = rig.leftEyeOpen;
@@ -1199,8 +1559,8 @@ function submitMeshes(): void {
       if (isHappy && texEyesHappy >= 0) tex = texEyesHappy;
       else if (bothClosed && texEyesBlink >= 0) tex = texEyesBlink;
     } else if (sIdx === 7) {
-      if (rig.mood === "surprised" && texMouthSurp >= 0) tex = texMouthSurp;
-      else if (rig.mood === "shy" && texMouthShy >= 0) tex = texMouthShy;
+      if ((isFalling || rig.mood === "surprised") && texMouthSurp >= 0) tex = texMouthSurp;
+      else if ((isPouting || rig.mood === "shy") && texMouthShy >= 0) tex = texMouthShy;
       else if ((isHappy || isWink || mouthOpen > 0.35) && texMouthHappy >= 0) tex = texMouthHappy;
     }
     if (tex < 0) continue;
@@ -1210,20 +1570,63 @@ function submitMeshes(): void {
     const rv = slot.rv;
     const f32 = slot.f32;
 
-    // Parent BodyDeformer: torso weight shift + breathing + lean (bottom hem pinned flush!)
+    // Parent BodyDeformer: torso weight shift + breathing + lean + stepped throttling
+    // (quantized torso deltas skip redundant lower-screen redraws during head-only motion!).
     if (sIdx === 1) {
       const breathExpand = rig.breath * 0.020;
+      const qx = Math.round(bodyShiftX * S * 0.75);
+      const qy = Math.round(bodyYShift * S * 0.75);
+      const qz = Math.round(baz * 100);
+      const qb = Math.round(breathExpand * 100);
+      const qDrop = Math.round(dropY * S * 1.5);
+      const qFallX = Math.round(fallX * S * 1.5);
+      const qFallR = Math.round(fallRoll * 180);
+      if (
+        rig.bodyCacheValid &&
+        !slot.cleared &&
+        qx === rig.bodyQx &&
+        qy === rig.bodyQy &&
+        qz === rig.bodyQz &&
+        qb === rig.bodyQb &&
+        qDrop === rig.bodyQDrop &&
+        qFallX === rig.bodyQFallX &&
+        qFallR === rig.bodyQFallR
+      ) {
+        continue;
+      }
+      rig.bodyCacheValid = true;
+      rig.bodyQx = qx;
+      rig.bodyQy = qy;
+      rig.bodyQz = qz;
+      rig.bodyQb = qb;
+      rig.bodyQDrop = qDrop;
+      rig.bodyQFallX = qFallX;
+      rig.bodyQFallR = qFallR;
+
+      const sBodyShiftX = qx / (S * 0.75);
+      const sBodyYShift = qy / (S * 0.75);
+      const sBaz = qz / 100;
+      const sCosBZ = Math.cos(sBaz);
+      const sSinBZ = Math.sin(sBaz);
+      const sBreath = qb / 100;
+
       for (let i = 0; i < vc; i++) {
         const i6 = i * 6;
         const rx = rv[i6]!;
         const ry = rv[i6 + 1]!;
         const anchor = 1.0 - rv[i6 + 5]!;
-        const bx = (rx - headCx) * (1.0 + breathExpand * anchor);
+        const bx = (rx - headCx) * (1.0 + sBreath * anchor);
         const by = ry - 1.0;
-        const rotX = bx * cosBZ - by * sinBZ;
-        const rotY = (bx * sinBZ + by * cosBZ - by) * anchor;
-        const nx = headCx + rotX + bodyShiftX * anchor;
-        const ny = anchor <= 0.01 ? 1.0 : ry + rotY + bodyYShift * anchor;
+        const rotX = bx * sCosBZ - by * sSinBZ;
+        const rotY = (bx * sSinBZ + by * sCosBZ - by) * anchor;
+        let nx = headCx + rotX + sBodyShiftX * anchor;
+        let ny = !hasStageTumble && anchor <= 0.01 ? 1.0 : ry + rotY + sBodyYShift * anchor;
+        if (hasStageTumble) {
+          const tx = nx - headCx;
+          const ty = ny - 0.85;
+          nx = headCx + (tx * cosFR - ty * sinFR) + fallX;
+          ny = 0.85 + (tx * sinFR + ty * cosFR) + dropY;
+        }
         const base = 2 + i * 4;
         f32[base] = nx * S;
         f32[base + 1] = ny * S;
@@ -1234,23 +1637,211 @@ function submitMeshes(): void {
     }
 
     // Subtle anatomical surface relief (dz) hoisted to a single screen-space vector per layer
+    // (Hair layers use per-vertex crown_depth -> tip_depth gradients below so roots stay welded!)
     let dz = 0.0;
-    if (sIdx === 0) dz = -0.42;
-    else if (sIdx === 6) dz = 0.015;
+    if (sIdx === 6) dz = 0.015;
     else if (sIdx === 7) dz = 0.025;
-    else if (sIdx === 8 || sIdx === 9) dz = 0.03;
-    else if (sIdx === 10) dz = 0.075;
     else if (sIdx === 11) dz = activeRig.accDz;
 
     const layerOffX = dz * dzUnitX;
     const layerOffY = dz * dzUnitY;
 
-    // Fast Path A: Static-rest face layers (headBase, blush), plus wide-open eyeSclera / eyeLash
-    // (~92% of frames when not blinking/winking/smiling, zero local morph delta!)
+    // Fast Path A: Static-rest face layers (headBase when not pouting, blush),
+    // plus wide-open eyeSclera / eyeLash (~92% of frames, zero local morph delta!)
     const eyesStaticOpen =
       !isHappy && !bothClosed && leftEO > 0.995 && rightEO > 0.995 && eyeSm < 0.01;
+
+    // Native generic 2D Cage + Linear Basis Skinning path (`OP.setMeshCage`, spec op 65):
+    // evaluates all per-vertex bilinear weights and linear basis offsets in Rust FPU
+    // with zero JS vertex loops. Falls back to JS `ui.setMesh` for rare eyeLash blink/wink
+    // index splits or mock hosts without `setMeshCage`.
     if (
-      sIdx === 2 ||
+      hasMeshCage &&
+      slot.cageSpecBytes.byteLength > 0 &&
+      (sIdx !== 6 || (eyesStaticOpen && !singleEyeWink && eyeLashActiveMode === 0))
+    ) {
+      const pf = cageParamsF32;
+      pf[18] = layerOffX;
+      pf[19] = layerOffY;
+      const kCount = slot.cageBasisCount;
+      if (sIdx === 0) {
+        const rawLenScale = Math.max(0.28, Math.min(1.35, 1.0 - (1.0 - Math.abs(totalHairCosZ)) * 0.25));
+        const s0 = hB0 * rawLenScale;
+        const s1 = hB1 * rawLenScale;
+        const s2 = hB2 * rawLenScale;
+        const sSpread = hB2Spread * rawLenScale;
+        pf[20] = -0.38 * dzUnitX + s0 * totalHairCosZ;
+        pf[21] = -0.38 * dzUnitY + s0 * totalHairSinZ;
+        pf[22] = s1 * totalHairCosZ;
+        pf[23] = s1 * totalHairSinZ;
+        pf[24] = s2 * totalHairCosZ;
+        pf[25] = s2 * totalHairSinZ;
+        pf[26] = sSpread * totalHairCosZ;
+        pf[27] = sSpread * totalHairSinZ;
+        pf[28] = maxHairY;
+      } else if (sIdx === 2) {
+        if (pout > 0.03) {
+          const puffScale = pout * 0.020;
+          pf[20] = puffScale * jacXx;
+          pf[21] = puffScale * jacYx;
+          pf[22] = puffScale * jacXy;
+          pf[23] = puffScale * jacYy;
+        } else {
+          pf[20] = 0;
+          pf[21] = 0;
+          pf[22] = 0;
+          pf[23] = 0;
+        }
+        pf[24] = maxHairY;
+      } else if (sIdx === 3 || sIdx === 6) {
+        pf[20] = maxHairY;
+      } else if (sIdx === 4) {
+        if (eyesStaticOpen) {
+          pf[20] = 0;
+          pf[21] = 0;
+          pf[22] = 0;
+          pf[23] = 0;
+        } else {
+          const lOpen = leftEO <= 0.16 ? 0.0 : leftEO > 1.14 ? 1.14 : (leftEO - 0.16) * 1.1904761904761905;
+          const rOpen = rightEO <= 0.16 ? 0.0 : rightEO > 1.14 ? 1.14 : (rightEO - 0.16) * 1.1904761904761905;
+          const lC = 1.0 - lOpen;
+          const rC = 1.0 - rOpen;
+          pf[20] = lC * jacXy;
+          pf[21] = lC * jacYy;
+          pf[22] = rC * jacXy;
+          pf[23] = rC * jacYy;
+        }
+        pf[24] = maxHairY;
+      } else if (sIdx === 5) {
+        const invMaxGazeDx = 1.0 / (0.015 * eyeSpanX + 1e-5);
+        const invMaxGazeDy = 1.0 / (0.012 * eyeSpanY + 1e-5);
+        const lOpen = leftEO <= 0.16 ? 0.0 : leftEO > 1.12 ? 1.12 : (leftEO - 0.16) * 1.1904761904761905;
+        const rOpen = rightEO <= 0.16 ? 0.0 : rightEO > 1.12 ? 1.12 : (rightEO - 0.16) * 1.1904761904761905;
+        const baseEy = eyeBY * eyeSpanY * (eyeBY < 0 ? 0.005 : 0.012);
+        const baseEyn = baseEy * invMaxGazeDy;
+        const baseEyn2 = baseEyn * baseEyn;
+
+        let lDx = eyeBX * eyeSpanX * (eyeBX < 0 ? 0.015 : 0.011);
+        let lDy = baseEy;
+        const lExn = lDx * invMaxGazeDx;
+        const lR2 = lExn * lExn + baseEyn2;
+        if (lR2 > 1.0) {
+          const invR = 1.0 / Math.sqrt(lR2);
+          lDx *= invR;
+          lDy *= invR;
+        }
+        const lOneMinus = 1.0 - lOpen;
+        const lDyShift = lDy * (lOpen < 1.0 ? lOpen : 1.0);
+
+        let rDx = eyeBX * eyeSpanX * (eyeBX < 0 ? 0.011 : 0.015);
+        let rDy = baseEy;
+        const rExn = rDx * invMaxGazeDx;
+        const rR2 = rExn * rExn + baseEyn2;
+        if (rR2 > 1.0) {
+          const invR = 1.0 / Math.sqrt(rR2);
+          rDx *= invR;
+          rDy *= invR;
+        }
+        const rOneMinus = 1.0 - rOpen;
+        const rDyShift = rDy * (rOpen < 1.0 ? rOpen : 1.0);
+
+        pf[20] = lDx * jacXx + lDyShift * jacXy;
+        pf[21] = lDx * jacYx + lDyShift * jacYy;
+        pf[22] = rDx * jacXx + rDyShift * jacXy;
+        pf[23] = rDx * jacYx + rDyShift * jacYy;
+        pf[24] = lOneMinus * jacXy;
+        pf[25] = lOneMinus * jacYy;
+        pf[26] = rOneMinus * jacXy;
+        pf[27] = rOneMinus * jacYy;
+        pf[28] = maxHairY;
+      } else if (sIdx === 7) {
+        const mouthScaleXMinus1 = -(mouthScaleY - 1.0) * 0.26 + mouthF * 0.06;
+        const mouthScaleYMinus1 = mouthScaleY - 1.0;
+        const mouthCornerCoeff = mouthF * 0.013;
+        pf[20] = mouthScaleXMinus1 * jacXx;
+        pf[21] = mouthScaleXMinus1 * jacYx;
+        pf[22] = mouthScaleYMinus1 * jacXy;
+        pf[23] = mouthScaleYMinus1 * jacYy;
+        pf[24] = mouthCornerCoeff * jacXy;
+        pf[25] = mouthCornerCoeff * jacYy;
+        pf[26] = maxHairY;
+      } else if (sIdx === 8 || sIdx === 9) {
+        const isLeftLock = sIdx === 8;
+        const rawLenScale = Math.max(0.28, Math.min(1.35, 1.0 - (1.0 - Math.abs(totalHairCosZ)) * 0.25));
+        const s0 = (isLeftLock ? hL0 : hR0) * rawLenScale;
+        const s1 = (isLeftLock ? hL1 : hR1) * rawLenScale;
+        const s2 = (isLeftLock ? hL2 : hR2) * rawLenScale;
+        const lockYawSign = isLeftLock ? -ax : ax;
+        const foreshortenPx = (lockYawSign < 0 ? lockYawSign * 0.011 : lockYawSign * 0.006) * S;
+        pf[20] = 0.035 * dzUnitX;
+        pf[21] = 0.035 * dzUnitY;
+        pf[22] = s0 * totalHairCosZ;
+        pf[23] = s0 * totalHairSinZ;
+        pf[24] = s1 * totalHairCosZ;
+        pf[25] = s1 * totalHairSinZ;
+        pf[26] = s2 * totalHairCosZ;
+        pf[27] = s2 * totalHairSinZ;
+        pf[28] = foreshortenPx * totalHairCosZ;
+        pf[29] = foreshortenPx * totalHairSinZ;
+        pf[30] = maxHairY;
+      } else if (sIdx === 10) {
+        const rawLenScale = Math.max(0.28, Math.min(1.35, 1.0 - (1.0 - Math.abs(totalHairCosZ)) * 0.25));
+        const bScaled = bangsPx * rawLenScale;
+        pf[20] = 0.075 * dzUnitX;
+        pf[21] = 0.075 * dzUnitY;
+        pf[22] = bScaled * totalHairCosZ;
+        pf[23] = bScaled * totalHairSinZ;
+        pf[24] = maxHairY;
+      } else if (sIdx === 11) {
+        if (accStyle === ACC_STYLE_CAT_EARS_AHOGE || accStyle === ACC_STYLE_EARS_ONLY) {
+          const eX = earFoldC * 0.028;
+          const eY = earFoldC * 0.036;
+          pf[20] = -eX * jacXx + eY * jacXy;
+          pf[21] = -eX * jacYx + eY * jacYy;
+          pf[22] = eX * jacXx + eY * jacXy;
+          pf[23] = eX * jacYx + eY * jacYy;
+          if (accStyle === ACC_STYLE_CAT_EARS_AHOGE) {
+            const aX = ahogeVal * 0.045;
+            const aY = -absAhogeVal * 0.008;
+            pf[24] = aX * jacXx + aY * jacXy;
+            pf[25] = aX * jacYx + aY * jacYy;
+          } else {
+            pf[24] = 0;
+            pf[25] = 0;
+          }
+        } else {
+          if (accStyle === ACC_STYLE_HAT_RIGID) {
+            const dy = rig.bounceY * 0.032;
+            pf[18] = layerOffX + dy * jacXy;
+            pf[19] = layerOffY + dy * jacYy;
+          } else if (accStyle === ACC_STYLE_HAIRPIN) {
+            const dx = rig.bangs * 0.004 * bangsSway;
+            pf[18] = layerOffX + dx * jacXx;
+            pf[19] = layerOffY + dx * jacYx;
+          }
+          pf[20] = 0;
+          pf[21] = 0;
+          pf[22] = 0;
+          pf[23] = 0;
+          pf[24] = 0;
+          pf[25] = 0;
+        }
+        pf[26] = maxHairY;
+      }
+
+      ui.setMeshCage!(slot.nodeId, tex, slot.cageSpecBytes, cageParamsSlices[kCount]!);
+      slot.cleared = false;
+      if (sIdx === 3 && typeof ui.setProp === "function") {
+        const q = Math.round(clamp(rig.blush, 0, 1) * 20) / 20;
+        if (q !== rig.lastBlushOpacity) {
+          rig.lastBlushOpacity = q;
+          ui.setProp(slot.nodeId, PROP_OPACITY, q);
+        }
+      }
+      continue;
+    }
+    if (
+      (sIdx === 2 && pout <= 0.03) ||
       sIdx === 3 ||
       ((sIdx === 4 || (sIdx === 6 && !singleEyeWink && eyeLashActiveMode === 0)) && eyesStaticOpen)
     ) {
@@ -1278,9 +1869,51 @@ function submitMeshes(): void {
           wgY[c01 + 1]! * w11 +
           layerOffY;
       }
+    } else if (sIdx === 2) {
+      // HeadBase with cute puffed-cheek pout morph (active during climb-up pout)
+      const cIdx = slot.cellIdx;
+      const cW = slot.cellW;
+      const puffScale = pout * 0.020;
+      for (let i = 0; i < vc; i++) {
+        const i6 = i * 6;
+        const gx = rv[i6 + 4]!;
+        const gy = rv[i6 + 5]!;
+        let dx = 0.0;
+        let dy = 0.0;
+        if (gy > 0.38 && gy < 0.96) {
+          const vBell = 1.0 - Math.abs(gy - 0.67) * 3.2;
+          if (vBell > 0.0) {
+            dx = (gx - 0.5) * 2.0 * puffScale * vBell;
+            dy = puffScale * 0.25 * vBell;
+          }
+        }
+        const c00 = cIdx[i]!;
+        const c01 = c00 + 3;
+        const wb = i << 2;
+        const w00 = cW[wb]!;
+        const w10 = cW[wb + 1]!;
+        const w01 = cW[wb + 2]!;
+        const w11 = cW[wb + 3]!;
+        const base = 2 + wb;
+        f32[base] =
+          wgX[c00]! * w00 +
+          wgX[c00 + 1]! * w10 +
+          wgX[c01]! * w01 +
+          wgX[c01 + 1]! * w11 +
+          dx * jacXx +
+          dy * jacXy;
+        f32[base + 1] =
+          wgY[c00]! * w00 +
+          wgY[c00 + 1]! * w10 +
+          wgY[c01]! * w01 +
+          wgY[c01 + 1]! * w11 +
+          dx * jacYx +
+          dy * jacYy;
+      }
     } else if (sIdx === 0 || (sIdx >= 8 && sIdx <= 10)) {
       // Fast Path B: Length-scaled hair layers -> pre-baked 4-tap bilinear +
-      // head-local S-curve spring with scalp root deadzone & upward arc-length lift!
+      // crown-welded `crown_depth -> tip_depth` gradient (zero hairline sliding!) +
+      // yaw-coupled side-lock foreshortening + head-local S-curve spring!
       const cIdx = slot.cellIdx;
       const cW = slot.cellW;
       const refLen = sIdx === 0 ? 0.88 : sIdx === 10 ? 0.46 : 0.60;
@@ -1290,6 +1923,8 @@ function submitMeshes(): void {
       const invTwoL = 1.0 / (2.0 * hairLenPx + 12.0);
       if (sIdx === 10) {
         const bScaled = bangsPx * lenScale;
+        const tipDzX = 0.075 * dzUnitX;
+        const tipDzY = 0.075 * dzUnitY;
         for (let i = 0; i < vc; i++) {
           const c00 = cIdx[i]!;
           const c01 = c00 + 3;
@@ -1298,19 +1933,19 @@ function submitMeshes(): void {
           const w10 = cW[wb + 1]!;
           const w01 = cW[wb + 2]!;
           const w11 = cW[wb + 3]!;
+          const gy = rv[i * 6 + 5]!;
           const px =
             wgX[c00]! * w00 +
             wgX[c00 + 1]! * w10 +
             wgX[c01]! * w01 +
             wgX[c01 + 1]! * w11 +
-            layerOffX;
+            tipDzX * gy;
           const py =
             wgY[c00]! * w00 +
             wgY[c00 + 1]! * w10 +
             wgY[c01]! * w01 +
             wgY[c01 + 1]! * w11 +
-            layerOffY;
-          const gy = rv[i * 6 + 5]!;
+            tipDzY * gy;
           const base = 2 + wb;
           if (gy <= 0.14) {
             f32[base] = px;
@@ -1321,9 +1956,9 @@ function submitMeshes(): void {
             let localDy = -(localDx * localDx) * invTwoL;
             const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
             if (localDy < -maxLift) localDy = -maxLift;
-            f32[base] = px + localDx * cosZ - localDy * sinZ;
-            const fy = py + localDx * sinZ + localDy * cosZ;
-            f32[base + 1] = fy > S ? S : fy;
+            f32[base] = px + localDx * totalHairCosZ - localDy * totalHairSinZ;
+            const fy = py + localDx * totalHairSinZ + localDy * totalHairCosZ;
+            f32[base + 1] = fy > maxHairY ? maxHairY : fy;
           }
         }
       } else if (sIdx === 0) {
@@ -1331,6 +1966,9 @@ function submitMeshes(): void {
         const s1 = hB1 * lenScale;
         const s2 = hB2 * lenScale;
         const sSpread = hB2Spread * lenScale;
+        // Crown stays welded (dz = 0.0) while hanging ends lag behind (dz = -0.38)
+        const tipDzX = -0.38 * dzUnitX;
+        const tipDzY = -0.38 * dzUnitY;
         for (let i = 0; i < vc; i++) {
           const c00 = cIdx[i]!;
           const c01 = c00 + 3;
@@ -1339,40 +1977,55 @@ function submitMeshes(): void {
           const w10 = cW[wb + 1]!;
           const w01 = cW[wb + 2]!;
           const w11 = cW[wb + 3]!;
-          const px =
-            wgX[c00]! * w00 +
-            wgX[c00 + 1]! * w10 +
-            wgX[c01]! * w01 +
-            wgX[c01 + 1]! * w11 +
-            layerOffX;
-          const py =
-            wgY[c00]! * w00 +
-            wgY[c00 + 1]! * w10 +
-            wgY[c01]! * w01 +
-            wgY[c01 + 1]! * w11 +
-            layerOffY;
           const i6 = i * 6;
           const gy = rv[i6 + 5]!;
           const base = 2 + wb;
           if (gy <= 0.14) {
-            f32[base] = px;
-            f32[base + 1] = py;
+            f32[base] =
+              wgX[c00]! * w00 +
+              wgX[c00 + 1]! * w10 +
+              wgX[c01]! * w01 +
+              wgX[c01 + 1]! * w11;
+            f32[base + 1] =
+              wgY[c00]! * w00 +
+              wgY[c00 + 1]! * w10 +
+              wgY[c01]! * w01 +
+              wgY[c01 + 1]! * w11;
           } else {
             const t = (gy - 0.14) * 1.1627906976744187;
+            const px =
+              wgX[c00]! * w00 +
+              wgX[c00 + 1]! * w10 +
+              wgX[c01]! * w01 +
+              wgX[c01 + 1]! * w11 +
+              tipDzX * t;
+            const py =
+              wgY[c00]! * w00 +
+              wgY[c00 + 1]! * w10 +
+              wgY[c01]! * w01 +
+              wgY[c01 + 1]! * w11 +
+              tipDzY * t;
             const t2 = t * t;
             const localDx = s0 * t + s1 * t2 + s2 * t2 * t + (rv[i6 + 4]! - 0.5) * sSpread * t2;
             let localDy = -(localDx * localDx) * invTwoL;
             const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
             if (localDy < -maxLift) localDy = -maxLift;
-            f32[base] = px + localDx * cosZ - localDy * sinZ;
-            const fy = py + localDx * sinZ + localDy * cosZ;
-            f32[base + 1] = fy > S ? S : fy;
+            f32[base] = px + localDx * totalHairCosZ - localDy * totalHairSinZ;
+            const fy = py + localDx * totalHairSinZ + localDy * totalHairCosZ;
+            f32[base + 1] = fy > maxHairY ? maxHairY : fy;
           }
         }
       } else {
-        const s0 = (sIdx === 8 ? hL0 : hR0) * lenScale;
-        const s1 = (sIdx === 8 ? hL1 : hR1) * lenScale;
-        const s2 = (sIdx === 8 ? hL2 : hR2) * lenScale;
+        const isLeftLock = sIdx === 8;
+        const s0 = (isLeftLock ? hL0 : hR0) * lenScale;
+        const s1 = (isLeftLock ? hL1 : hR1) * lenScale;
+        const s2 = (isLeftLock ? hL2 : hR2) * lenScale;
+        const tipDzX = 0.035 * dzUnitX;
+        const tipDzY = 0.035 * dzUnitY;
+        // Yaw-coupled perspective foreshortening: far-side lock tucks/narrows gently,
+        // near-side lock opens slightly around the cheek for true 3D volume.
+        const lockYawSign = isLeftLock ? -ax : ax; // >0 when this side is closer to viewer
+        const foreshortenPx = (lockYawSign < 0 ? lockYawSign * 0.011 : lockYawSign * 0.006) * S;
         for (let i = 0; i < vc; i++) {
           const c00 = cIdx[i]!;
           const c01 = c00 + 3;
@@ -1381,19 +2034,21 @@ function submitMeshes(): void {
           const w10 = cW[wb + 1]!;
           const w01 = cW[wb + 2]!;
           const w11 = cW[wb + 3]!;
+          const i6 = i * 6;
+          const gx = rv[i6 + 4]!;
+          const gy = rv[i6 + 5]!;
           const px =
             wgX[c00]! * w00 +
             wgX[c00 + 1]! * w10 +
             wgX[c01]! * w01 +
             wgX[c01 + 1]! * w11 +
-            layerOffX;
+            tipDzX * gy;
           const py =
             wgY[c00]! * w00 +
             wgY[c00 + 1]! * w10 +
             wgY[c01]! * w01 +
             wgY[c01 + 1]! * w11 +
-            layerOffY;
-          const gy = rv[i * 6 + 5]!;
+            tipDzY * gy;
           const base = 2 + wb;
           if (gy <= 0.14) {
             f32[base] = px;
@@ -1401,13 +2056,15 @@ function submitMeshes(): void {
           } else {
             const t = (gy - 0.14) * 1.1627906976744187;
             const t2 = t * t;
-            const localDx = s0 * t + s1 * t2 + s2 * t2 * t;
+            const outerEdge = isLeftLock ? 1.0 - gx : gx;
+            const sideDir = isLeftLock ? -1.0 : 1.0;
+            const localDx = s0 * t + s1 * t2 + s2 * t2 * t + sideDir * outerEdge * foreshortenPx * t;
             let localDy = -(localDx * localDx) * invTwoL;
             const maxLift = (localDx < 0 ? -localDx : localDx) * 0.22;
             if (localDy < -maxLift) localDy = -maxLift;
-            f32[base] = px + localDx * cosZ - localDy * sinZ;
-            const fy = py + localDx * sinZ + localDy * cosZ;
-            f32[base + 1] = fy > S ? S : fy;
+            f32[base] = px + localDx * totalHairCosZ - localDy * totalHairSinZ;
+            const fy = py + localDx * totalHairSinZ + localDy * totalHairCosZ;
+            f32[base + 1] = fy > maxHairY ? maxHairY : fy;
           }
         }
       }
@@ -1765,21 +2422,71 @@ export function stepLive2DEngine(dtMs: number): void {
     prevHwPointerDown = down;
   }
 
-  // Smooth low-pass filtered BMI270 tilt + gyro angular responsiveness.
+  // Smooth low-pass filtered BMI270 tilt + gyro angular responsiveness +
+  // vigorous shake detector for the ita-bag fall/pout gimmick.
   // StopWatch factory axes (see fluid.ts): screen gravity is (-accelX, -accelY),
   // where upright watch reads accelY ≈ -1g and flat desk reads accelY ≈ 0g.
   // A slow adaptive baseline on pitch lets Mika respond naturally at ANY holding angle.
+  if (rig.imuShakeCooldown > 0) {
+    rig.imuShakeCooldown -= dt;
+    if (rig.imuShakeCooldown < 0) rig.imuShakeCooldown = 0;
+  }
   if (rig.imuEnabled) {
     const gxGravity = -hwAccelX();
     const gyGravity = -hwAccelY();
-    const baseA = dt * 0.22;
-    let nextBaseY = rig.imuBaseY + (gyGravity - rig.imuBaseY) * (baseA > 1 ? 1 : baseA);
+    const rawGyroX = hwGyroX();
+    const rawGyroY = hwGyroY();
+
+    // High-pass jerk + gyro energy detects vigorous shaking (ignores slow tilts)
+    if (rig.imuRawInit) {
+      const dAx = gxGravity - rig.imuPrevRawX;
+      const dAy = gyGravity - rig.imuPrevRawY;
+      const absDAx = dAx < 0 ? -dAx : dAx;
+      const absDAy = dAy < 0 ? -dAy : dAy;
+      const absGx = rawGyroX < 0 ? -rawGyroX : rawGyroX;
+      const absGy = rawGyroY < 0 ? -rawGyroY : rawGyroY;
+      const impulse = absDAx + absDAy + (absGx + absGy) * 0.0028;
+      if (impulse > 0.65) {
+        rig.imuShakeEnergy += (impulse - 0.55) * dt * 10.5;
+        if (rig.imuShakeEnergy > 2.0) rig.imuShakeEnergy = 2.0;
+      } else {
+        rig.imuShakeEnergy *= 1.0 - expRate(dt, 4.5);
+      }
+      if (rig.imuShakeEnergy >= 1.0 && rig.imuShakeCooldown <= 0 && rig.gimmick === "none") {
+        const shakeDir = dAx !== 0 ? (dAx > 0 ? 1 : -1) : gxGravity >= 0 ? 1 : -1;
+        if (rig.touchActive) {
+          // User is holding/petting the screen ("holding onto the glass"):
+          // startled wobble & hair whip WITHOUT falling over!
+          rig.imuShakeEnergy = 0;
+          rig.imuShakeCooldown = 0.65;
+          rig.bounceYV -= 0.36;
+          rig.earTwitchV -= 4.8;
+          rig.ahogeV += shakeDir * 6.5;
+          rig.hairL0V += shakeDir * 3.8;
+          rig.hairR0V += shakeDir * 3.8;
+          rig.hairB0V += shakeDir * 3.2;
+          rig.bangsV += shakeDir * 3.5;
+          if (rig.mood !== "sleepy" && rig.mood !== "happy") {
+            rig.blinkPhase = 0.001;
+          }
+          hwVibrate(14, 42);
+        } else {
+          // Hands-free vigorous shake -> tumble off screen & climb back pouting!
+          triggerLive2DFall(shakeDir);
+        }
+      }
+    } else {
+      rig.imuRawInit = true;
+    }
+    rig.imuPrevRawX = gxGravity;
+    rig.imuPrevRawY = gyGravity;
+
+    const baseA = expRate(dt, 0.22);
+    let nextBaseY = rig.imuBaseY + (gyGravity - rig.imuBaseY) * baseA;
     if (nextBaseY < -0.95) nextBaseY = -0.95;
     else if (nextBaseY > 0.95) nextBaseY = 0.95;
     rig.imuBaseY = nextBaseY;
     const pitchDelta = gyGravity - nextBaseY;
-    const rawGyroX = hwGyroX();
-    const rawGyroY = hwGyroY();
     const gX = rawGyroX > 4 || rawGyroX < -4 ? rawGyroX : 0;
     const gY = rawGyroY > 4 || rawGyroY < -4 ? rawGyroY : 0;
     let rawImuX = gxGravity * 1.25 + gY * 0.004;
@@ -1788,21 +2495,23 @@ export function stepLive2DEngine(dtMs: number): void {
     let rawImuY = pitchDelta * 1.25 - gX * 0.004;
     if (rawImuY < -1.15) rawImuY = -1.15;
     else if (rawImuY > 1.15) rawImuY = 1.15;
-    const imuAlpha = dt * 7.5 > 1 ? 1 : dt * 7.5;
+    const imuAlpha = expRate(dt, 7.5);
     rig.imuSmoothX += (rawImuX - rig.imuSmoothX) * imuAlpha;
     rig.imuSmoothY += (rawImuY - rig.imuSmoothY) * imuAlpha;
   } else {
-    const imuDecay = dt * 6.0 > 1 ? 1 : dt * 6.0;
+    rig.imuRawInit = false;
+    rig.imuShakeEnergy = 0;
+    const imuDecay = expRate(dt, 6.0);
     rig.imuSmoothX -= rig.imuSmoothX * imuDecay;
     rig.imuSmoothY -= rig.imuSmoothY * imuDecay;
   }
   const imuX = rig.imuSmoothX;
   const imuY = rig.imuSmoothY;
 
-  // Front-camera face tracking: snappy single-stage filter (zero triple-lerp lag!)
+  // Front-camera face tracking: snappy single-stage exponential filter (zero lag!)
   const rawFaceDetected = rig.faceEnabled && hwFaceDetected();
   if (rawFaceDetected) {
-    const faceAlpha = dt * 18.0 > 1 ? 1 : dt * 18.0;
+    const faceAlpha = expRate(dt, 18.0);
     const fx = hwFaceX();
     const fy = hwFaceY();
     const fr = hwFaceRoll();
@@ -1814,21 +2523,160 @@ export function stepLive2DEngine(dtMs: number): void {
     rig.faceHoldTimer -= dt;
     if (rig.faceHoldTimer < 0) rig.faceHoldTimer = 0;
   } else if (rig.faceEnabled) {
-    const decay = dt * 4.5 > 1 ? 1 : dt * 4.5;
+    const decay = expRate(dt, 4.5);
     rig.faceSmoothX -= rig.faceSmoothX * decay;
     rig.faceSmoothY -= rig.faceSmoothY * decay;
     rig.faceSmoothRoll -= rig.faceSmoothRoll * decay;
   }
   const faceTracking = rig.faceEnabled && (rawFaceDetected || rig.faceHoldTimer > 0);
 
+  // Interactive gimmick state machine:
+  //   1. Shake-fall -> offscreen pause -> climb back up with puffed-cheek pout
+  //   2. Hide-and-peek -> duck below bezel -> peek eyes & glance around -> pop back up
+  let gimmickTargetDropY = 0;
+  let gimmickTargetFallX = 0;
+  let gimmickTargetRoll = 0;
+  let gimmickTargetPout = 0;
+  let gimmickHeadX = 0;
+  let gimmickHeadY = 0;
+  let gimmickHeadZ = 0;
+  let gimmickEyeOverride = false;
+  let gimmickEyeX = 0;
+  let gimmickEyeY = 0;
+
+  if (rig.gimmick !== "none") {
+    rig.gimmickTime += dt;
+    const gt = rig.gimmickTime;
+    if (rig.gimmick === "falling") {
+      const dur = 0.65;
+      const p = gt / dur;
+      if (p >= 1.0) {
+        rig.gimmick = "fallen_wait";
+        rig.gimmickTime = 0;
+        rig.dropY = 1.18;
+        gimmickTargetDropY = 1.18;
+        gimmickTargetFallX = rig.fallDir * 0.24;
+        gimmickTargetRoll = rig.fallDir * 0.56;
+        hwVibrate(18, 48);
+      } else {
+        const easeIn = p * p;
+        gimmickTargetDropY = easeIn * 1.18;
+        gimmickTargetFallX = rig.fallDir * p * 0.24;
+        gimmickTargetRoll = rig.fallDir * Math.sin(p * Math.PI * 0.5) * 0.56;
+        gimmickHeadZ = rig.fallDir * 0.45 * p;
+        gimmickHeadY = -0.25 * (1.0 - p);
+        gimmickEyeOverride = true;
+        gimmickEyeX = -rig.fallDir * 0.4;
+        gimmickEyeY = -0.35;
+      }
+    } else if (rig.gimmick === "fallen_wait") {
+      gimmickTargetDropY = 1.18;
+      gimmickTargetFallX = rig.fallDir * 0.10;
+      gimmickTargetRoll = rig.fallDir * 0.18;
+      if (gt >= 0.65) {
+        rig.gimmick = "climbing_pout";
+        rig.gimmickTime = 0;
+        rig.fallX = 0;
+        rig.fallRoll = 0;
+        rig.earTwitchV -= 3.2;
+      }
+    } else if (rig.gimmick === "climbing_pout") {
+      const totalDur = 4.2;
+      if (gt >= totalDur) {
+        rig.gimmick = "none";
+        rig.gimmickTime = 0;
+      } else {
+        if (gt < 0.70) {
+          // Slow hesitant peek up from bottom bezel
+          const u = gt / 0.70;
+          const easeOut = 1.0 - (1.0 - u) * (1.0 - u);
+          gimmickTargetDropY = 1.18 - easeOut * 0.74; // -> 0.44
+          gimmickTargetRoll = Math.sin(u * Math.PI * 2.0) * 0.04;
+        } else if (gt < 1.25) {
+          // Climb smoothly all the way back up with a cute landing bounce
+          const u = (gt - 0.70) / 0.55;
+          const easeOut = 1.0 - (1.0 - u) * (1.0 - u);
+          gimmickTargetDropY = 0.44 * (1.0 - easeOut);
+          if (u > 0.85 && u < 0.96) {
+            rig.bounceYV -= 0.04;
+          }
+        } else {
+          gimmickTargetDropY = 0;
+        }
+        // Hold grumpy puffed-cheek pout staring at user, then gently soften
+        gimmickTargetPout = gt < 3.45 ? 1.0 : clamp((totalDur - gt) / 0.75, 0, 1);
+        gimmickHeadZ = -0.16 * gimmickTargetPout;
+        gimmickHeadY = 0.10 * gimmickTargetPout;
+        gimmickHeadX = Math.sin(gt * 2.6) * 0.08 * gimmickTargetPout;
+        gimmickEyeOverride = gt < 2.2;
+        gimmickEyeX = 0;
+        gimmickEyeY = -0.10;
+      }
+    } else if (rig.gimmick === "peeking") {
+      const totalDur = 3.35;
+      if (gt >= totalDur) {
+        rig.gimmick = "none";
+        rig.gimmickTime = 0;
+        rig.bounceYV -= 0.24;
+        if (rig.mood !== "sleepy" && rig.mood !== "happy") {
+          rig.blinkPhase = 0.001;
+        }
+      } else if (gt < 0.52) {
+        // Smoothly duck down out of sight
+        const u = gt / 0.52;
+        gimmickTargetDropY = u * u * 1.16;
+      } else if (gt < 0.90) {
+        // Brief hide pause below bottom bezel
+        gimmickTargetDropY = 1.16;
+      } else if (gt < 2.75) {
+        // Sneak half-head up (ears + eyes peeking!) and glance curiously left -> right -> center
+        const u = clamp((gt - 0.90) / 0.45, 0, 1);
+        const easeOut = 1.0 - (1.0 - u) * (1.0 - u);
+        gimmickTargetDropY = 1.16 - easeOut * 0.70; // -> 0.46
+        const lookPhase = gt - 1.35;
+        gimmickEyeOverride = true;
+        if (lookPhase < 0) {
+          gimmickEyeX = 0;
+          gimmickEyeY = -0.18;
+        } else if (lookPhase < 0.50) {
+          gimmickEyeX = -0.68;
+          gimmickEyeY = -0.12;
+          gimmickHeadX = -0.26;
+        } else if (lookPhase < 1.00) {
+          gimmickEyeX = 0.68;
+          gimmickEyeY = -0.12;
+          gimmickHeadX = 0.26;
+        } else {
+          gimmickEyeX = 0;
+          gimmickEyeY = -0.15;
+        }
+      } else {
+        // Pop smoothly back up
+        const u = (gt - 2.75) / 0.60;
+        const easeOut = 1.0 - (1.0 - u) * (1.0 - u);
+        gimmickTargetDropY = 0.46 * (1.0 - easeOut);
+      }
+    }
+  }
+
+  const dropRate = rig.gimmick === "falling" ? expRate(dt, 28.0) : expRate(dt, 14.0);
+  rig.dropY += (gimmickTargetDropY - rig.dropY) * dropRate;
+  if (rig.gimmick === "none" && rig.dropY < 0.0005) rig.dropY = 0;
+  rig.fallX += (gimmickTargetFallX - rig.fallX) * dropRate;
+  if (rig.gimmick === "none" && rig.fallX > -0.0005 && rig.fallX < 0.0005) rig.fallX = 0;
+  rig.fallRoll += (gimmickTargetRoll - rig.fallRoll) * dropRate;
+  if (rig.gimmick === "none" && rig.fallRoll > -0.0005 && rig.fallRoll < 0.0005) rig.fallRoll = 0;
+  rig.poutAmount += (gimmickTargetPout - rig.poutAmount) * expRate(dt, 9.0);
+  if (rig.poutAmount < 0.005 && gimmickTargetPout === 0) rig.poutAmount = 0;
+
   // Organic breathing wave (slower & deeper when sleepy)
   const breathFreq = rig.mood === "sleepy" ? 1.35 : 2.05;
   rig.breath = 0.5 + 0.5 * Math.sin(rig.time * breathFreq);
 
   // Motion preset offsets (nod / tilt / breeze / bounce)
-  let motionHeadX = 0;
-  let motionHeadY = 0;
-  let motionHeadZ = 0;
+  let motionHeadX = gimmickHeadX;
+  let motionHeadY = gimmickHeadY;
+  let motionHeadZ = gimmickHeadZ;
   let motionWind = 0;
   if (rig.motion !== "none") {
     rig.motionTime += dt;
@@ -1840,14 +2688,14 @@ export function stepLive2DEngine(dtMs: number): void {
     } else {
       const env = Math.sin((t / dur) * Math.PI);
       if (rig.motion === "nod") {
-        motionHeadY = Math.sin((t / dur) * Math.PI * 4.0) * 0.42 * env;
+        motionHeadY += Math.sin((t / dur) * Math.PI * 4.0) * 0.42 * env;
       } else if (rig.motion === "tilt") {
-        motionHeadZ = 0.55 * env;
-        motionHeadX = 0.22 * env;
+        motionHeadZ += 0.55 * env;
+        motionHeadX += 0.22 * env;
       } else if (rig.motion === "breeze") {
         motionWind = (0.75 + 0.25 * Math.sin(t * 7.5)) * env;
       } else if (rig.motion === "bounce") {
-        motionHeadY = -0.25 * Math.sin((t / dur) * Math.PI * 2.0) * env;
+        motionHeadY += -0.25 * Math.sin((t / dur) * Math.PI * 2.0) * env;
       }
     }
   }
@@ -1855,13 +2703,15 @@ export function stepLive2DEngine(dtMs: number): void {
   // Expression base posture bias
   let moodBiasY = 0;
   let moodBiasZ = 0;
-  if (rig.mood === "wink") moodBiasZ = 0.14;
-  else if (rig.mood === "shy") {
-    moodBiasY = 0.14;
-    moodBiasZ = -0.16;
-  } else if (rig.mood === "sleepy") {
-    moodBiasY = 0.22;
-    moodBiasZ = 0.18;
+  if (rig.gimmick === "none") {
+    if (rig.mood === "wink") moodBiasZ = 0.14;
+    else if (rig.mood === "shy") {
+      moodBiasY = 0.14;
+      moodBiasZ = -0.16;
+    } else if (rig.mood === "sleepy") {
+      moodBiasY = 0.22;
+      moodBiasZ = 0.18;
+    }
   }
 
   // Touch afterglow countdown when finger lifts
@@ -1870,8 +2720,14 @@ export function stepLive2DEngine(dtMs: number): void {
     if (rig.touchHoldTimer < 0) rig.touchHoldTimer = 0;
   }
 
-  // Hands-free target: front-camera face follow (priority) OR IMU tilt + gentle idle gaze
-  if (!rig.touchActive && rig.touchHoldTimer <= 0) {
+  // Hands-free target: gimmick eye override, front-camera face follow, OR IMU tilt + idle gaze
+  if (gimmickEyeOverride) {
+    rig.targetEyeX = gimmickEyeX;
+    rig.targetEyeY = gimmickEyeY;
+    rig.targetAngleX = gimmickHeadX;
+    rig.targetAngleY = gimmickHeadY;
+    rig.targetAngleZ = gimmickHeadZ;
+  } else if (!rig.touchActive && rig.touchHoldTimer <= 0) {
     if (faceTracking) {
       // High desktop gain so modest head movement (+/-20% of wide webcam FOV) produces
       // vivid, unmistakable eye-contact, head turn, coupled Z tilt, and torso/hair follow!
@@ -1897,7 +2753,7 @@ export function stepLive2DEngine(dtMs: number): void {
           rig.idleTargetX = Math.sin(rig.time * 1.17) * 0.28;
           rig.idleTargetY = Math.cos(rig.time * 0.89) * 0.18;
         }
-        const gRate = dt * 5.0 > 1 ? 1 : dt * 5.0;
+        const gRate = expRate(dt, 5.0);
         let tEx = rig.idleTargetX + imuX * 0.72;
         if (tEx < -1) tEx = -1;
         else if (tEx > 1) tEx = 1;
@@ -1907,7 +2763,7 @@ export function stepLive2DEngine(dtMs: number): void {
         rig.targetEyeX += (tEx - rig.targetEyeX) * gRate;
         rig.targetEyeY += (tEy - rig.targetEyeY) * gRate;
       } else {
-        const gRate = dt * 5.5 > 1 ? 1 : dt * 5.5;
+        const gRate = expRate(dt, 5.5);
         let tEx = imuX * 0.75;
         if (tEx < -1) tEx = -1;
         else if (tEx > 1) tEx = 1;
@@ -1934,23 +2790,21 @@ export function stepLive2DEngine(dtMs: number): void {
     }
   }
 
-  // Smoothly track target eyes -> head -> body (cascading natural timing!)
-  const eyeRateRaw = dt * (rig.touchActive ? 22.0 : faceTracking ? 24.0 : 10.0);
-  const eyeRate = eyeRateRaw > 1 ? 1 : eyeRateRaw;
-  const headRateRaw = dt * (rig.touchActive ? 11.5 : faceTracking ? 14.5 : 4.8);
-  const headRate = headRateRaw > 1 ? 1 : headRateRaw;
-  const bodyRateRaw = dt * (rig.touchActive ? 5.5 : faceTracking ? 7.5 : 3.2);
-  const bodyRate = bodyRateRaw > 1 ? 1 : bodyRateRaw;
+  // Smoothly track target eyes -> head -> body with frame-rate-independent exponential damping
+  // (preserves smooth deceleration tails at 20-35 FPS instead of saturating to 1.0!)
+  const eyeRate = expRate(dt, rig.touchActive ? 20.0 : faceTracking ? 22.0 : 9.5);
+  const headRate = expRate(dt, rig.touchActive ? 11.0 : faceTracking ? 14.0 : 4.8);
+  const bodyRate = expRate(dt, rig.touchActive ? 5.2 : faceTracking ? 7.0 : 3.0);
 
   rig.prevAngleX = rig.angleX;
   rig.prevAngleY = rig.angleY;
-  let dAx = rig.targetAngleX + motionHeadX;
+  let dAx = rig.targetAngleX + (gimmickEyeOverride ? 0 : motionHeadX);
   if (dAx < -1.15) dAx = -1.15;
   else if (dAx > 1.15) dAx = 1.15;
-  let dAy = rig.targetAngleY + moodBiasY + motionHeadY;
+  let dAy = rig.targetAngleY + moodBiasY + (gimmickEyeOverride ? 0 : motionHeadY);
   if (dAy < -1.0) dAy = -1.0;
   else if (dAy > 1.0) dAy = 1.0;
-  let dAz = rig.targetAngleZ + moodBiasZ + motionHeadZ;
+  let dAz = rig.targetAngleZ + moodBiasZ + (gimmickEyeOverride ? 0 : motionHeadZ);
   if (dAz < -0.7) dAz = -0.7;
   else if (dAz > 0.7) dAz = 0.7;
   rig.angleX += (dAx - rig.angleX) * headRate;
@@ -1962,23 +2816,35 @@ export function stepLive2DEngine(dtMs: number): void {
   rig.eyeBallX += (rig.targetEyeX - rig.eyeBallX) * eyeRate;
   rig.eyeBallY += (rig.targetEyeY - rig.eyeBallY) * eyeRate;
 
-  // Cat ear fold & spring twitch
-  const earFoldTarget =
-    rig.mood === "shy"
-      ? 0.55
-      : rig.mood === "sleepy"
-        ? 0.32
-        : rig.mood === "surprised"
-          ? -0.24
-          : 0.0;
-  rig.earFold = rig.earFold + (earFoldTarget - rig.earFold) * (dt * 8.0 > 1 ? 1 : dt * 8.0);
+  // Cat ear fold & spring twitch (ears droop slightly when pouting, perk when falling!)
+  const isFallingNow = rig.gimmick === "falling";
+  const isPoutingNow = rig.poutAmount > 0.15;
+  const earFoldTarget = isFallingNow
+    ? -0.28
+    : isPoutingNow
+      ? 0.42 * rig.poutAmount
+      : rig.mood === "shy"
+        ? 0.55
+        : rig.mood === "sleepy"
+          ? 0.32
+          : rig.mood === "surprised"
+            ? -0.24
+            : 0.0;
+  rig.earFold += (earFoldTarget - rig.earFold) * expRate(dt, 8.0);
   rig.earTwitchV += (-rig.earTwitch * 210 - rig.earTwitchV * 14) * dt;
   rig.earTwitch += rig.earTwitchV * dt;
 
-  // Natural blinking + independent L/R eyelid targets for expressions (real Wink!)
+  // Natural asymmetric 170ms blinking + occasional double-blink + independent L/R eyelids
   let baseLeftOpen = 1.0;
   let baseRightOpen = 1.0;
-  if (rig.mood === "sleepy") {
+  if (isFallingNow) {
+    baseLeftOpen = 1.14;
+    baseRightOpen = 1.14;
+  } else if (isPoutingNow) {
+    const poutSquint = 1.0 - 0.28 * rig.poutAmount;
+    baseLeftOpen = poutSquint;
+    baseRightOpen = poutSquint;
+  } else if (rig.mood === "sleepy") {
     baseLeftOpen = 0.0;
     baseRightOpen = 0.0;
   } else if (rig.mood === "wink") {
@@ -1993,54 +2859,74 @@ export function stepLive2DEngine(dtMs: number): void {
   }
 
   let blinkMult = 1.0;
-  if (rig.mood !== "happy" && rig.mood !== "sleepy") {
+  const canBlink = !isFallingNow && (isPoutingNow || (rig.mood !== "happy" && rig.mood !== "sleepy"));
+  if (canBlink) {
     rig.blinkTimer -= dt;
     if (rig.blinkTimer <= 0 && rig.blinkPhase === 0) {
       rig.blinkPhase = 0.001;
-      rig.blinkTimer = 2.6 + (Math.sin(rig.time * 5.7) + 1.0) * 1.4;
+      // Occasional crisp double-blink (~15% chance via deterministic trig hash)
+      const dbl = Math.sin(rig.time * 13.7 + 0.5) > 0.84;
+      rig.blinkTimer = dbl ? 0.22 : 2.4 + (Math.sin(rig.time * 5.7) + 1.0) * 1.4;
     }
     if (rig.blinkPhase > 0) {
-      rig.blinkPhase += dt * 7.2;
+      rig.blinkPhase += dt / 0.17; // 170ms natural blink
       if (rig.blinkPhase >= 1.0) {
         rig.blinkPhase = 0;
       } else {
-        const s = Math.sin(rig.blinkPhase * Math.PI);
-        blinkMult = 1.0 - s * 0.96;
+        // Asymmetric close-fast (40%) / open-smooth (60%) eyelid curve
+        const bp = rig.blinkPhase;
+        const openFrac = bp < 0.4 ? 1.0 - bp / 0.4 : (bp - 0.4) / 0.6;
+        blinkMult = 0.04 + 0.96 * openFrac;
       }
     }
   } else {
     rig.blinkPhase = 0;
   }
 
-  const eyeOpenRate = dt * 18.0 > 1 ? 1 : dt * 18.0;
+  const eyeOpenRate = expRate(dt, rig.blinkPhase > 0 ? 30.0 : 14.0);
   rig.leftEyeOpen += (baseLeftOpen * blinkMult - rig.leftEyeOpen) * eyeOpenRate;
   rig.rightEyeOpen +=
-    ((rig.mood === "wink" ? baseRightOpen : baseRightOpen * blinkMult) - rig.rightEyeOpen) *
+    ((!isPoutingNow && rig.mood === "wink" ? baseRightOpen : baseRightOpen * blinkMult) -
+      rig.rightEyeOpen) *
     eyeOpenRate;
-  const smileTarget = rig.mood === "happy" ? 1.0 : rig.mood === "wink" ? 0.55 : 0.0;
-  rig.eyeSmile += (smileTarget - rig.eyeSmile) * (dt * 10.0 > 1 ? 1 : dt * 10.0);
+  const smileTarget =
+    isFallingNow || isPoutingNow
+      ? 0.0
+      : rig.mood === "happy"
+        ? 1.0
+        : rig.mood === "wink"
+          ? 0.55
+          : 0.0;
+  rig.eyeSmile += (smileTarget - rig.eyeSmile) * expRate(dt, 10.0);
 
   // Mouth & blush targets
-  const mouthOpenTarget =
-    rig.mood === "surprised"
-      ? 0.85
+  const mouthOpenTarget = isFallingNow
+    ? 0.92
+    : isPoutingNow
+      ? 0.02
+      : rig.mood === "surprised"
+        ? 0.85
+        : rig.mood === "happy"
+          ? 0.45
+          : rig.mood === "wink"
+            ? 0.30
+            : 0.04 + rig.breath * 0.05;
+  const mouthFormTarget = isFallingNow
+    ? -0.25
+    : isPoutingNow
+      ? -0.48
       : rig.mood === "happy"
-        ? 0.45
+        ? 0.95
         : rig.mood === "wink"
-          ? 0.30
-          : 0.04 + rig.breath * 0.05;
-  const mouthFormTarget =
-    rig.mood === "happy"
-      ? 0.95
-      : rig.mood === "wink"
-        ? 0.80
-        : rig.mood === "shy"
-          ? -0.35
-          : rig.mood === "surprised"
-            ? -0.20
-            : 0.18;
-  const blushTarget =
-    rig.mood === "shy"
+          ? 0.80
+          : rig.mood === "shy"
+            ? -0.35
+            : rig.mood === "surprised"
+              ? -0.20
+              : 0.18;
+  const blushTarget = isPoutingNow
+    ? 0.82 * rig.poutAmount
+    : rig.mood === "shy"
       ? 0.88
       : rig.mood === "happy"
         ? 0.52
@@ -2050,9 +2936,9 @@ export function stepLive2DEngine(dtMs: number): void {
             ? 0.22
             : 0.0;
 
-  rig.mouthOpenY += (mouthOpenTarget - rig.mouthOpenY) * (dt * 11.0 > 1 ? 1 : dt * 11.0);
-  rig.mouthForm += (mouthFormTarget - rig.mouthForm) * (dt * 10.0 > 1 ? 1 : dt * 10.0);
-  rig.blush += (blushTarget - rig.blush) * (dt * 7.0 > 1 ? 1 : dt * 7.0);
+  rig.mouthOpenY += (mouthOpenTarget - rig.mouthOpenY) * expRate(dt, 12.0);
+  rig.mouthForm += (mouthFormTarget - rig.mouthForm) * expRate(dt, 10.0);
+  rig.blush += (blushTarget - rig.blush) * expRate(dt, 7.5);
 
   // Bounce spring (inlined for zero JS call overhead on QuickJS-Oxide)
   rig.bounceYV += (-rig.bounceY * 180 - rig.bounceYV * 14) * dt;
@@ -2110,6 +2996,10 @@ export function getLive2DStateSnapshot() {
     characterCount: activeCharCount,
     mood: rig.mood,
     motion: rig.motion,
+    gimmick: rig.gimmick,
+    dropY: rig.dropY,
+    fallRoll: rig.fallRoll,
+    poutAmount: rig.poutAmount,
     angleX: rig.angleX,
     angleY: rig.angleY,
     angleZ: rig.angleZ,
@@ -2130,6 +3020,8 @@ export function getLive2DStateSnapshot() {
     headBaseBytes: slots[2]!.bytes,
     eyeLashBytes: slots[6]!.bytes,
     hairLeftBytes: slots[8]!.bytes,
+    hairBackBytes: slots[0]!.bytes,
+    bodyBytes: slots[1]!.bytes,
     accessoryBytes: slots[11]!.bytes,
   };
 }
