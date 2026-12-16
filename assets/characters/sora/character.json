@@ -1,12 +1,15 @@
 {
   "id": "sora",
   "name": "Sora",
+  "pakVersion": 2,
+  "layerCount": 12,
   "rig": {
     "headCx": 0.5,
     "headCy": 0.3618,
     "headRx": 0.196,
     "headRy": 0.2215,
     "neckY": 0.6203,
+    "bodyPivotY": 1.0,
     "eyeCenterY": 0.4152,
     "irisCenterY": 0.4157,
     "mouthCenterY": 0.51335,
@@ -38,13 +41,339 @@
       0.5247
     ]
   },
+  "layers": [
+    {
+      "id": 0,
+      "key": "hairBack",
+      "texSlot": 0,
+      "verts": 16,
+      "tris": 17,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 1,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": -0.38,
+        "rootY": 0.14,
+        "param0": 1.0,
+        "param1": 0.0,
+        "param2": -0.88,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 1,
+      "key": "body",
+      "texSlot": 1,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 1,
+        "deformMode": 1,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 1,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 1.0,
+        "param0": 0.0,
+        "param1": 0.0,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 2,
+      "key": "headBase",
+      "texSlot": 2,
+      "verts": 9,
+      "tris": 8,
+      "desc": {
+        "parent": 0,
+        "deformMode": 8,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 0.0,
+        "param0": 0.4252,
+        "param1": 0.61335,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 3,
+      "key": "blush",
+      "texSlot": 3,
+      "verts": 8,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 0,
+        "springGroup": 0,
+        "opacityParam": 1,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 0.0,
+        "param0": 0.0,
+        "param1": 0.0,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 4,
+      "key": "eyeSclera",
+      "texSlot": 4,
+      "verts": 8,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 4,
+        "springGroup": 0,
+        "opacityParam": 2,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 0.4152,
+        "param0": 1.1637,
+        "param1": 0.4053,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "key": "eyeIris",
+      "texSlot": 5,
+      "verts": 8,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 5,
+        "springGroup": 0,
+        "opacityParam": 2,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 0.4157,
+        "param0": 1.1637,
+        "param1": 0.4053,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 6,
+      "key": "eyeLash",
+      "texSlot": 6,
+      "verts": 12,
+      "tris": 8,
+      "desc": {
+        "parent": 0,
+        "deformMode": 6,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 2,
+        "altTex": [
+          12,
+          13,
+          255,
+          255
+        ],
+        "crownDz": 0.015,
+        "tipDz": 0.015,
+        "rootY": 0.4152,
+        "param0": 1.1637,
+        "param1": 0.4053,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "key": "mouth",
+      "texSlot": 7,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 7,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          14,
+          15,
+          16,
+          255
+        ],
+        "crownDz": 0.025,
+        "tipDz": 0.025,
+        "rootY": 0.51335,
+        "param0": 0.013,
+        "param1": 0.0,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "key": "hairLeft",
+      "texSlot": 8,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 1,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.035,
+        "rootY": 0.14,
+        "param0": 1.0,
+        "param1": -1.0,
+        "param2": 0.6,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 9,
+      "key": "hairRight",
+      "texSlot": 9,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 2,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.035,
+        "rootY": 0.14,
+        "param0": 1.0,
+        "param1": 1.0,
+        "param2": 0.6,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 10,
+      "key": "hairFront",
+      "texSlot": 10,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 3,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.075,
+        "rootY": 0.14,
+        "param0": 1.0,
+        "param1": 0.0,
+        "param2": 0.46,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 11,
+      "key": "accessory",
+      "texSlot": 11,
+      "verts": 8,
+      "tris": 7,
+      "desc": {
+        "parent": 0,
+        "deformMode": 0,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.065,
+        "tipDz": 0.065,
+        "rootY": 0.0,
+        "param0": 0.0,
+        "param1": 0.0,
+        "param2": 0.004,
+        "param3": 0.0
+      }
+    }
+  ],
   "metrics": {
-    "vertices": 101,
-    "triangles": 75,
-    "activeAreaPct": 129.3,
+    "vertices": 99,
+    "triangles": 72,
+    "activeAreaPct": 131.6,
     "psramBytes1x": 158720,
-    "pakBytesStopwatch": 162452,
-    "pakBytesTab5": 586388,
+    "pakBytesStopwatch": 162736,
+    "pakBytesTab5": 586672,
     "lineartRgb": [
       65,
       40,

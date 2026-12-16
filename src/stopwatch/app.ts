@@ -29,7 +29,7 @@ import {
   stepLive2DEngine,
   triggerLive2DMotionById,
 } from "../live2d/engine.plain";
-import { L2D_LAYER_COUNT } from "../live2d/character_pack.plain";
+import { L2D_MAX_LAYERS } from "../live2d/character_pack.plain";
 import {
   bootLive2DTextures,
   hwBatteryPct,
@@ -138,9 +138,9 @@ export function mountStopWatchApp() {
     hitPass: true,
   });
 
-  const layerNodeIds: number[] = new Array(L2D_LAYER_COUNT);
+  const layerNodeIds: number[] = new Array(L2D_MAX_LAYERS);
   let blinkNodeId = 0;
-  for (let i = 0; i < L2D_LAYER_COUNT; i++) {
+  for (let i = 0; i < L2D_MAX_LAYERS; i++) {
     const n = createView(stageContainer.id, {
       x: 0,
       y: 0,

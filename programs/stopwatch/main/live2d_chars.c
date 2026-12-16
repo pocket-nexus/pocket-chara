@@ -47,11 +47,15 @@ static const char *TAG = "live2d_chars";
 #define MOTP_MAGIC 0x50544F4DU    /* 'MOTP' LE */
 #define SCNP_MAGIC 0x504E4353U    /* 'SCNP' LE */
 #define L2D_PAK_VERSION 1U
+#define L2D_PAK_VERSION_V2 2U
 #define L2D_PAK_HEADER_SIZE 64U
 #define L2D_PAK_RIG_FLOATS 24U
 #define L2D_PAK_RIG_BYTES (L2D_PAK_RIG_FLOATS * 4U)
+#define L2D_LAYER_DESC_BYTES 64U
+#define L2D_BRIDGE_DESC_FLOATS 16U
 #define L2D_LAYER_COUNT 12U
-#define L2D_TEX_SLOT_COUNT 17U
+#define L2D_MAX_LAYERS 16U
+#define L2D_TEX_SLOT_COUNT 24U
 #define MAX_CHARS 12
 #define MAX_SCENES 12
 #define MAX_MOTIONS 16
@@ -140,7 +144,8 @@ static bool validate_pak_bytes(const uint8_t *buf, size_t len, char out_id[24],
     return false;
   if (rd_u32(buf) != L2D_PAK_MAGIC)
     return false;
-  if (rd_u16(buf + 4) != L2D_PAK_VERSION)
+  uint16_t ver = rd_u16(buf + 4);
+  if (ver != L2D_PAK_VERSION && ver != L2D_PAK_VERSION_V2)
     return false;
   uint32_t total = rd_u32(buf + 8);
   uint32_t expected_crc = rd_u32(buf + 12);
@@ -225,8 +230,9 @@ static void scan_chars_locked(const char *prefer_id) {
         uint8_t hdr[L2D_PAK_HEADER_SIZE];
         size_t got = fread(hdr, 1, sizeof(hdr), f);
         fclose(f);
+        uint16_t hdr_ver = rd_u16(hdr + 4);
         if (got != sizeof(hdr) || rd_u32(hdr) != L2D_PAK_MAGIC ||
-            rd_u16(hdr + 4) != L2D_PAK_VERSION)
+            (hdr_ver != L2D_PAK_VERSION && hdr_ver != L2D_PAK_VERSION_V2))
           continue;
 
         char_entry_t *ce = &s_chars[s_char_count++];
@@ -453,6 +459,10 @@ static bool apply_external_pak(m5_pocket_app *app, const char_entry_t *ce,
   if (!rt)
     return false;
 
+  /* Free previous external character textures BEFORE reading the next `.l2d.pak`
+   * into PSRAM so the temporary 160 KB file buffer never overlaps old textures. */
+  free_external_textures(rt);
+
   read_pak_ctx_t rctx = {0};
   snprintf(rctx.path, sizeof(rctx.path), "%s/%s", CHARS_DIR, ce->file);
   if (m5_pocket_app_run_internal(read_pak_on_internal_stack, &rctx) != ESP_OK ||
@@ -469,6 +479,7 @@ static bool apply_external_pak(m5_pocket_app *app, const char_entry_t *ce,
   }
 
   const uint8_t *p = rctx.buf;
+  const uint16_t pak_ver = rd_u16(p + 4);
   const size_t total = rd_u32(p + 8);
   float rig_floats[L2D_PAK_RIG_FLOATS];
   for (unsigned i = 0; i < L2D_PAK_RIG_FLOATS; i++) {
@@ -480,57 +491,147 @@ static bool apply_external_pak(m5_pocket_app *app, const char_entry_t *ce,
   uint16_t tex_count = rd_u16(p + off + 2);
   off += 4;
 
-  /* Publish each layer's mesh array via m5_pocket_bridge (`charMesh0..11`). */
+  /* Publish each layer's mesh array (`charMesh0..15`) + v2 packed `charLayerDescs`. */
   float mesh_buf[256];
-  for (uint16_t m = 0; m < mesh_count; m++) {
-    if (off + 24 > total)
-      break;
-    uint8_t layer_idx = p[off];
-    uint8_t tex_slot = p[off + 1];
-    uint16_t vc = rd_u16(p + off + 2);
-    uint16_t ic = rd_u16(p + off + 4);
-    uint16_t full_ic = rd_u16(p + off + 6);
-    float b0 = rd_f32(p + off + 8);
-    float b1 = rd_f32(p + off + 12);
-    float b2 = rd_f32(p + off + 16);
-    float b3 = rd_f32(p + off + 20);
-    off += 24;
+  float desc_buf[L2D_MAX_LAYERS * L2D_BRIDGE_DESC_FLOATS];
+  memset(desc_buf, 0, sizeof(desc_buf));
+  uint16_t published_layers = 0;
 
-    size_t n_floats = 8U + (size_t)vc * 6U + (size_t)ic + (size_t)full_ic;
-    bool fits = layer_idx < L2D_LAYER_COUNT && n_floats <= 256U;
-    if (fits) {
-      mesh_buf[0] = (float)vc;
-      mesh_buf[1] = (float)ic;
-      mesh_buf[2] = (float)full_ic;
-      mesh_buf[3] = (float)tex_slot;
-      mesh_buf[4] = b0;
-      mesh_buf[5] = b1;
-      mesh_buf[6] = b2;
-      mesh_buf[7] = b3;
-      size_t k = 8;
-      for (unsigned v = 0; v < (unsigned)vc * 6U; v++) {
-        mesh_buf[k++] = rd_f32(p + off);
-        off += 4;
+  if (pak_ver == L2D_PAK_VERSION) {
+    published_layers = L2D_LAYER_COUNT;
+    for (uint16_t m = 0; m < mesh_count; m++) {
+      if (off + 24 > total)
+        break;
+      uint8_t layer_idx = p[off];
+      uint8_t tex_slot = p[off + 1];
+      uint16_t vc = rd_u16(p + off + 2);
+      uint16_t ic = rd_u16(p + off + 4);
+      uint16_t full_ic = rd_u16(p + off + 6);
+      float b0 = rd_f32(p + off + 8);
+      float b1 = rd_f32(p + off + 12);
+      float b2 = rd_f32(p + off + 16);
+      float b3 = rd_f32(p + off + 20);
+      off += 24;
+
+      size_t n_floats = 8U + (size_t)vc * 6U + (size_t)ic + (size_t)full_ic;
+      bool fits = layer_idx < L2D_LAYER_COUNT && n_floats <= 256U;
+      if (fits) {
+        mesh_buf[0] = (float)vc;
+        mesh_buf[1] = (float)ic;
+        mesh_buf[2] = (float)full_ic;
+        mesh_buf[3] = (float)tex_slot;
+        mesh_buf[4] = b0;
+        mesh_buf[5] = b1;
+        mesh_buf[6] = b2;
+        mesh_buf[7] = b3;
+        size_t k = 8;
+        for (unsigned v = 0; v < (unsigned)vc * 6U; v++) {
+          mesh_buf[k++] = rd_f32(p + off);
+          off += 4;
+        }
+        for (unsigned i = 0; i < ic; i++) {
+          mesh_buf[k++] = (float)rd_u16(p + off);
+          off += 2;
+        }
+        for (unsigned i = 0; i < full_ic; i++) {
+          mesh_buf[k++] = (float)rd_u16(p + off);
+          off += 2;
+        }
+        char key[16];
+        snprintf(key, sizeof(key), "charMesh%u", (unsigned)layer_idx);
+        m5_pocket_bridge_set_array(key, mesh_buf, n_floats);
+      } else {
+        off += (size_t)vc * 24U + (size_t)ic * 2U + (size_t)full_ic * 2U;
       }
-      for (unsigned i = 0; i < ic; i++) {
-        mesh_buf[k++] = (float)rd_u16(p + off);
-        off += 2;
-      }
-      for (unsigned i = 0; i < full_ic; i++) {
-        mesh_buf[k++] = (float)rd_u16(p + off);
-        off += 2;
-      }
-      char key[16];
-      snprintf(key, sizeof(key), "charMesh%u", (unsigned)layer_idx);
-      m5_pocket_bridge_set_array(key, mesh_buf, n_floats);
-    } else {
-      off += (size_t)vc * 24U + (size_t)ic * 2U + (size_t)full_ic * 2U;
+      off = align4(off);
     }
-    off = align4(off);
+  } else {
+    /* `.l2d.pak` v2: 64-byte self-describing LayerDesc per layer (up to 16 layers) */
+    for (uint16_t m = 0; m < mesh_count; m++) {
+      if (off + L2D_LAYER_DESC_BYTES > total)
+        break;
+      uint8_t layer_id = p[off];
+      uint8_t tex_slot = p[off + 1];
+      uint8_t parent = p[off + 2];
+      uint8_t deform_mode = p[off + 3];
+      uint8_t spring_group = p[off + 4];
+      uint8_t opacity_param = p[off + 5];
+      uint16_t layer_flags = rd_u16(p + off + 6);
+      uint8_t alt0 = p[off + 8];
+      uint8_t alt1 = p[off + 9];
+      uint8_t alt2 = p[off + 10];
+      uint8_t alt3 = p[off + 11];
+      uint16_t vc = rd_u16(p + off + 12);
+      uint16_t ic = rd_u16(p + off + 14);
+      uint16_t full_ic = rd_u16(p + off + 16);
+      float b0 = rd_f32(p + off + 20);
+      float b1 = rd_f32(p + off + 24);
+      float b2 = rd_f32(p + off + 28);
+      float b3 = rd_f32(p + off + 32);
+      float crown_dz = rd_f32(p + off + 36);
+      float tip_dz = rd_f32(p + off + 40);
+      float root_y = rd_f32(p + off + 44);
+      float param0 = rd_f32(p + off + 48);
+      float param1 = rd_f32(p + off + 52);
+      float param2 = rd_f32(p + off + 56);
+      float param3 = rd_f32(p + off + 60);
+      off += L2D_LAYER_DESC_BYTES;
+
+      size_t n_floats = 8U + (size_t)vc * 6U + (size_t)ic + (size_t)full_ic;
+      bool fits = published_layers < L2D_MAX_LAYERS && n_floats <= 256U;
+      if (fits) {
+        size_t d_off = (size_t)published_layers * L2D_BRIDGE_DESC_FLOATS;
+        uint32_t alt_packed =
+            (uint32_t)alt0 | ((uint32_t)alt1 << 8) | ((uint32_t)alt2 << 16);
+        desc_buf[d_off + 0] = (float)layer_id;
+        desc_buf[d_off + 1] = (float)tex_slot;
+        desc_buf[d_off + 2] = (float)parent;
+        desc_buf[d_off + 3] = (float)deform_mode;
+        desc_buf[d_off + 4] = (float)spring_group;
+        desc_buf[d_off + 5] = (float)opacity_param;
+        desc_buf[d_off + 6] = (float)layer_flags;
+        desc_buf[d_off + 7] = (float)alt_packed;
+        desc_buf[d_off + 8] = (float)alt3;
+        desc_buf[d_off + 9] = crown_dz;
+        desc_buf[d_off + 10] = tip_dz;
+        desc_buf[d_off + 11] = root_y;
+        desc_buf[d_off + 12] = param0;
+        desc_buf[d_off + 13] = param1;
+        desc_buf[d_off + 14] = param2;
+        desc_buf[d_off + 15] = param3;
+
+        mesh_buf[0] = (float)vc;
+        mesh_buf[1] = (float)ic;
+        mesh_buf[2] = (float)full_ic;
+        mesh_buf[3] = (float)tex_slot;
+        mesh_buf[4] = b0;
+        mesh_buf[5] = b1;
+        mesh_buf[6] = b2;
+        mesh_buf[7] = b3;
+        size_t k = 8;
+        for (unsigned v = 0; v < (unsigned)vc * 6U; v++) {
+          mesh_buf[k++] = rd_f32(p + off);
+          off += 4;
+        }
+        for (unsigned i = 0; i < ic; i++) {
+          mesh_buf[k++] = (float)rd_u16(p + off);
+          off += 2;
+        }
+        for (unsigned i = 0; i < full_ic; i++) {
+          mesh_buf[k++] = (float)rd_u16(p + off);
+          off += 2;
+        }
+        char key[16];
+        snprintf(key, sizeof(key), "charMesh%u", (unsigned)published_layers);
+        m5_pocket_bridge_set_array(key, mesh_buf, n_floats);
+        published_layers++;
+      } else {
+        off += (size_t)vc * 24U + (size_t)ic * 2U + (size_t)full_ic * 2U;
+      }
+      off = align4(off);
+    }
   }
 
-  /* Free previous external character textures before uploading the new set. */
-  free_external_textures(rt);
   float handle_arr[L2D_TEX_SLOT_COUNT];
   for (unsigned i = 0; i < L2D_TEX_SLOT_COUNT; i++)
     handle_arr[i] = -1.0f;
@@ -561,6 +662,12 @@ static bool apply_external_pak(m5_pocket_app *app, const char_entry_t *ce,
 
   s_char_gen++;
   m5_pocket_bridge_set_bool("charBuiltin", false);
+  m5_pocket_bridge_set_number("charVersion", (double)pak_ver);
+  m5_pocket_bridge_set_number("charLayerCount", (double)published_layers);
+  if (pak_ver >= L2D_PAK_VERSION_V2 && published_layers > 0) {
+    m5_pocket_bridge_set_array("charLayerDescs", desc_buf,
+                               (size_t)published_layers * L2D_BRIDGE_DESC_FLOATS);
+  }
   m5_pocket_bridge_set_text("charId", id[0] ? id : ce->id);
   m5_pocket_bridge_set_text("charName", name[0] ? name : ce->name);
   m5_pocket_bridge_set_number("charCount", (double)count);
@@ -568,7 +675,8 @@ static bool apply_external_pak(m5_pocket_app *app, const char_entry_t *ce,
   m5_pocket_bridge_set_array("charRig", rig_floats, L2D_PAK_RIG_FLOATS);
   m5_pocket_bridge_set_array("charTexHandles", handle_arr, L2D_TEX_SLOT_COUNT);
   m5_pocket_bridge_set_number("charGen", (double)s_char_gen);
-  ESP_LOGI(TAG, "loaded external character '%s' (%s, gen=%u)", name, ce->file,
+  ESP_LOGI(TAG, "loaded external character '%s' v%u (%s, layers=%u, gen=%u)",
+           name, (unsigned)pak_ver, ce->file, (unsigned)published_layers,
            (unsigned)s_char_gen);
   return true;
 }

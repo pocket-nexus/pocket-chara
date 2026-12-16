@@ -10,13 +10,18 @@
  */
 
 import {
+  L2D_BRIDGE_DESC_FLOATS,
   L2D_LAYER_COUNT,
-  L2D_TEX_SLOT_COUNT,
+  L2D_MAX_LAYERS,
+  L2D_MAX_TEX_SLOTS,
+  L2D_PAK_VERSION,
   createEmptyMeshLayer,
+  decodeBridgeLayerDesc,
   decodeBridgeMeshArray,
   rigConfigFromFloats,
   type CharacterMeshLayer,
   type CharacterPackSpec,
+  type LayerDesc,
 } from "../live2d/character_pack.plain";
 
 const PAK_MAGIC = 0x4b504344; // 'DCPK' LE
@@ -116,6 +121,8 @@ interface Live2DHwState {
   charGen: number;
   charAppliedGen: number;
   charBuiltin: boolean;
+  charVersion: number;
+  charLayerCount: number;
   charId: string;
   charName: string;
   charApActive: boolean;
@@ -171,6 +178,8 @@ const hwState: Live2DHwState = {
   charGen: 0,
   charAppliedGen: 0,
   charBuiltin: true,
+  charVersion: 1,
+  charLayerCount: L2D_LAYER_COUNT,
   charId: "mika",
   charName: "Mika",
   charApActive: false,
@@ -195,7 +204,8 @@ const hwState: Live2DHwState = {
 
 let bridgeRigFloats: number[] | null = null;
 let bridgeTexHandles: number[] | null = null;
-const bridgeMeshes: (CharacterMeshLayer | null)[] = new Array(L2D_LAYER_COUNT).fill(null);
+let bridgeLayerDescs: number[] | null = null;
+const bridgeRawMeshes: (number[] | null)[] = new Array(L2D_MAX_LAYERS).fill(null);
 
 let texturesBooted = false;
 const resolvedTextures: Record<string, number> = {};
@@ -339,6 +349,11 @@ export function resetTextureBridge(): void {
   hwState.gx = 0;
   hwState.gy = 0;
   hwState.gz = 0;
+  hwState.batteryPct = 88;
+  hwState.charging = false;
+  hwState.hour = 10;
+  hwState.minute = 30;
+  hwState.second = 0;
   hwState.hasImu = false;
   hwState.pointerDown = false;
   hwState.hasPointer = false;
@@ -352,6 +367,7 @@ export function resetTextureBridge(): void {
   hwState.charIndex = 0;
   hwState.charGen = 0;
   hwState.charAppliedGen = 0;
+  hwState.charBuiltin = true;
   hwState.charId = "mika";
   hwState.charName = "Mika";
   hwState.charApActive = false;
@@ -359,10 +375,13 @@ export function resetTextureBridge(): void {
   hwState.charApUrl = "http://192.168.4.1";
   hwState.charApMsg = "";
   hwState.hasBridgeCharData = false;
+  hwState.charVersion = 1;
+  hwState.charLayerCount = L2D_LAYER_COUNT;
   bridgeRigFloats = null;
   bridgeTexHandles = null;
-  for (let i = 0; i < L2D_LAYER_COUNT; i++) {
-    bridgeMeshes[i] = null;
+  bridgeLayerDescs = null;
+  for (let i = 0; i < L2D_MAX_LAYERS; i++) {
+    bridgeRawMeshes[i] = null;
   }
 }
 
@@ -419,6 +438,10 @@ function onBridgeNumber(name: string, raw: unknown): void {
     hwState.charGen = v | 0;
   } else if (name === "charBuiltin") {
     hwState.charBuiltin = v > 0.5;
+  } else if (name === "charVersion") {
+    hwState.charVersion = Math.max(1, v | 0);
+  } else if (name === "charLayerCount") {
+    hwState.charLayerCount = Math.max(1, Math.min(L2D_MAX_LAYERS, v | 0));
   } else if (name === "charApActive") {
     hwState.charApActive = v > 0.5;
   } else if (name === "syncHasWifi") {
@@ -481,15 +504,16 @@ function onBridgeArray(name: string, raw: unknown): void {
   if (!raw || typeof (raw as ArrayLike<number>).length !== "number") return;
   const arr = raw as ArrayLike<number>;
   if (name === "charRig") {
-    const copy: number[] = new Array(arr.length);
-    for (let i = 0; i < arr.length; i++) copy[i] = Number(arr[i] ?? 0);
-    bridgeRigFloats = copy;
+    bridgeRigFloats = Array.isArray(raw) ? (raw as number[]) : Array.from(arr, (v) => Number(v ?? 0));
     hwState.hasBridgeCharData = true;
   } else if (name === "charTexHandles") {
-    const copy: number[] = new Array(L2D_TEX_SLOT_COUNT).fill(-1);
-    const n = arr.length < L2D_TEX_SLOT_COUNT ? arr.length : L2D_TEX_SLOT_COUNT;
+    const copy: number[] = new Array(L2D_MAX_TEX_SLOTS).fill(-1);
+    const n = arr.length < L2D_MAX_TEX_SLOTS ? arr.length : L2D_MAX_TEX_SLOTS;
     for (let i = 0; i < n; i++) copy[i] = Math.round(Number(arr[i] ?? -1));
     bridgeTexHandles = copy;
+    hwState.hasBridgeCharData = true;
+  } else if (name === "charLayerDescs") {
+    bridgeLayerDescs = Array.isArray(raw) ? (raw as number[]) : Array.from(arr, (v) => Number(v ?? 0));
     hwState.hasBridgeCharData = true;
   } else if (name === "spectrum") {
     const n = arr.length;
@@ -503,8 +527,8 @@ function onBridgeArray(name: string, raw: unknown): void {
     if (n > 0) hwState.voiceLevel = Math.min(1, Math.max(0, sum / n));
   } else if (name.startsWith("charMesh")) {
     const idx = Number(name.slice(8));
-    if (Number.isInteger(idx) && idx >= 0 && idx < L2D_LAYER_COUNT) {
-      bridgeMeshes[idx] = decodeBridgeMeshArray(idx, arr);
+    if (Number.isInteger(idx) && idx >= 0 && idx < L2D_MAX_LAYERS) {
+      bridgeRawMeshes[idx] = Array.isArray(raw) ? (raw as number[]) : Array.from(arr, (v) => Number(v ?? 0));
       hwState.hasBridgeCharData = true;
     }
   }
@@ -554,6 +578,7 @@ export function consumeBridgeCharacterUpdate(): BridgeCharacterUpdate | null {
   ) {
     bridgeRigFloats = null;
     bridgeTexHandles = null;
+    bridgeLayerDescs = null;
     hwState.hasBridgeCharData = false;
     return {
       isBuiltInDefault: true,
@@ -567,13 +592,36 @@ export function consumeBridgeCharacterUpdate(): BridgeCharacterUpdate | null {
   }
 
   const rig = rigConfigFromFloats(bridgeRigFloats);
-  const meshes: CharacterMeshLayer[] = new Array(L2D_LAYER_COUNT);
-  const textureNames: string[] = new Array(L2D_TEX_SLOT_COUNT).fill("");
-  for (let i = 0; i < L2D_LAYER_COUNT; i++) {
-    meshes[i] = bridgeMeshes[i] ?? createEmptyMeshLayer(i);
-    textureNames[i] = `${hwState.charId}_slot_${i}`;
+  const hasV2Descs =
+    hwState.charVersion >= 2 &&
+    bridgeLayerDescs !== null &&
+    bridgeLayerDescs.length >= L2D_BRIDGE_DESC_FLOATS;
+  const count = hasV2Descs
+    ? Math.max(1, Math.min(L2D_MAX_LAYERS, hwState.charLayerCount))
+    : L2D_LAYER_COUNT;
+  const meshes: CharacterMeshLayer[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const raw = bridgeRawMeshes[i];
+    bridgeRawMeshes[i] = null;
+    const descOverride: LayerDesc | undefined =
+      hasV2Descs && bridgeLayerDescs!.length >= (i + 1) * L2D_BRIDGE_DESC_FLOATS
+        ? decodeBridgeLayerDesc(bridgeLayerDescs!, i)
+        : undefined;
+    meshes[i] = raw
+      ? decodeBridgeMeshArray(i, raw, descOverride, rig)
+      : createEmptyMeshLayer(i);
   }
-  for (let i = L2D_LAYER_COUNT; i < L2D_TEX_SLOT_COUNT; i++) {
+  for (let i = count; i < L2D_MAX_LAYERS; i++) {
+    bridgeRawMeshes[i] = null;
+  }
+  const texHandlesOut = bridgeTexHandles;
+  bridgeRigFloats = null;
+  bridgeTexHandles = null;
+  bridgeLayerDescs = null;
+  hwState.hasBridgeCharData = false;
+
+  const textureNames: string[] = new Array(L2D_MAX_TEX_SLOTS).fill("");
+  for (let i = 0; i < L2D_MAX_TEX_SLOTS; i++) {
     textureNames[i] = `${hwState.charId}_slot_${i}`;
   }
 
@@ -582,12 +630,13 @@ export function consumeBridgeCharacterUpdate(): BridgeCharacterUpdate | null {
     pack: {
       id: hwState.charId || "custom",
       name: hwState.charName || hwState.charId || "Custom",
+      version: hasV2Descs ? hwState.charVersion : L2D_PAK_VERSION,
       scale2x: false,
       rig,
       meshes,
       textureNames,
     },
-    texHandles: bridgeTexHandles ? bridgeTexHandles.slice() : null,
+    texHandles: texHandlesOut,
     id: hwState.charId || "custom",
     name: hwState.charName || "Custom",
     index: hwState.charIndex,

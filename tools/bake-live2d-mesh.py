@@ -39,6 +39,43 @@ sample_lineart_color = _bc.sample_lineart_color
 
 L2D_PAK_MAGIC = 0x5044324C  # 'L2DP' LE
 L2D_PAK_VERSION = 1
+L2D_PAK_VERSION_V2 = 2
+L2D_MAX_LAYERS = 16
+L2D_MAX_TEX_SLOTS = 24
+
+PARENT_HEAD_CAGE = 0
+PARENT_BODY = 1
+PARENT_STAGE = 2
+
+DEFORM_RIGID = 0
+DEFORM_BODY_TORSO = 1
+DEFORM_PENDULUM_CHAIN = 2
+DEFORM_BEND_TIP = 3
+DEFORM_EYE_SCLERA = 4
+DEFORM_EYE_IRIS = 5
+DEFORM_EYE_LASH = 6
+DEFORM_MOUTH = 7
+DEFORM_CHEEK_PUFF = 8
+
+SPRING_BACK = 0
+SPRING_LEFT = 1
+SPRING_RIGHT = 2
+SPRING_BANGS = 3
+
+BEND_EAR_L = 0
+BEND_EAR_R = 1
+BEND_AHOGE = 2
+
+EYE_SIDE_BOTH = 0
+EYE_SIDE_LEFT = 1
+EYE_SIDE_RIGHT = 2
+
+OPACITY_NONE = 0
+OPACITY_BLUSH = 1
+OPACITY_HIDE_EYES_CLOSED = 2
+
+LAYER_FLAG_STEP_THROTTLE = 1 << 0
+LAYER_FLAG_WINK_OVERLAY = 1 << 1
 
 CANONICAL_LAYERS = [
     "hairBack",
@@ -823,6 +860,526 @@ def write_l2d_pak(
     return total_size
 
 
+def choose_adaptive_tex_size(
+    crop_w: int,
+    crop_h: int,
+    max_pixels: int,
+    min_dim: int = 32,
+    max_dim: int = 128,
+) -> tuple[int, int]:
+    """
+    Pick a power-of-two texture size (tw, th) within `max_pixels` whose aspect
+    ratio closely matches `(crop_w, crop_h)` so tall ribbons/hairpins get `64x128`
+    instead of being vertically squashed into `128x64`.
+    """
+    aspect = max(0.15, min(6.0, float(max(1, crop_w)) / float(max(1, crop_h))))
+    dims = [d for d in (32, 64, 128) if min_dim <= d <= max_dim]
+    best = (min_dim, min_dim)
+    best_score = 1e9
+    for tw in dims:
+        for th in dims:
+            area = tw * th
+            if area > max_pixels:
+                continue
+            tex_aspect = float(tw) / float(th)
+            aspect_err = abs(math.log(tex_aspect / aspect))
+            # Prefer using available pixel budget while matching crop aspect ratio
+            area_bonus = 0.28 * math.log2(float(area))
+            score = aspect_err - area_bonus
+            if score < best_score:
+                best_score = score
+                best = (tw, th)
+    return best
+
+
+def extract_alpha_components(
+    rgba: Image.Image,
+    alpha_thresh: int = 20,
+    grid: int = 128,
+    dilate_px: int = 1,
+    min_frac: float = 0.001,
+) -> list[dict]:
+    """
+    Discover 4-connected foreground components in an RGBA layer on a fast `grid x grid`
+    mask and return isolated full-resolution RGBA images + normalized stage bboxes.
+    """
+    W, H = rgba.size
+    a_small = rgba.getchannel("A").resize((grid, grid), Image.Resampling.BILINEAR)
+    mask_small = a_small.point(lambda a: 255 if a >= alpha_thresh else 0)
+    if dilate_px > 0:
+        mask_small = mask_small.filter(ImageFilter.MaxFilter(dilate_px * 2 + 1))
+
+    px = mask_small.load()
+    visited = [[False] * grid for _ in range(grid)]
+    comps: list[dict] = []
+    min_cells = max(4, int(round(grid * grid * min_frac)))
+
+    for sy in range(grid):
+        for sx in range(grid):
+            if visited[sy][sx] or px[sx, sy] == 0:
+                continue
+            stack = [(sx, sy)]
+            visited[sy][sx] = True
+            cells: list[tuple[int, int]] = []
+            x0, y0, x1, y1 = sx, sy, sx, sy
+            sum_x = 0.0
+            sum_y = 0.0
+            while stack:
+                cx, cy = stack.pop()
+                cells.append((cx, cy))
+                sum_x += cx + 0.5
+                sum_y += cy + 0.5
+                if cx < x0:
+                    x0 = cx
+                if cx > x1:
+                    x1 = cx
+                if cy < y0:
+                    y0 = cy
+                if cy > y1:
+                    y1 = cy
+                for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                    if 0 <= nx < grid and 0 <= ny < grid and not visited[ny][nx] and px[nx, ny] != 0:
+                        visited[ny][nx] = True
+                        stack.append((nx, ny))
+            if len(cells) < min_cells:
+                continue
+            cmask = Image.new("L", (grid, grid), 0)
+            cpx = cmask.load()
+            for cx, cy in cells:
+                cpx[cx, cy] = 255
+            # Smoothly expand back to full-res to preserve anti-aliased fringes
+            full_mask = cmask.resize((W, H), Image.Resampling.NEAREST).filter(ImageFilter.MaxFilter(5))
+            comp_img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            comp_img.paste(rgba, (0, 0), full_mask)
+            if not has_visible_pixels(comp_img):
+                continue
+            bx0, by0, bx1, by1 = tight_bbox(comp_img, alpha_thresh=12, pad=0)
+            comps.append(
+                {
+                    "image": comp_img,
+                    "area": len(cells),
+                    "cx": (sum_x / len(cells)) / float(grid),
+                    "cy": (sum_y / len(cells)) / float(grid),
+                    "box": (bx0 / W, by0 / H, bx1 / W, by1 / H),
+                }
+            )
+    comps.sort(key=lambda c: c["cx"])
+    return comps
+
+
+def split_hair_sides_by_cc(
+    rgba_sides: Image.Image, head_cx: float = 0.5
+) -> tuple[Image.Image | None, Image.Image | None]:
+    """
+    Split `hair_sides` into left and right locks using connected components instead
+    of blindly slicing down `W // 2`. If a single component bridges across `head_cx`,
+    split ONLY that bridging component at its minimum-alpha vertical valley near `head_cx`.
+    """
+    W, H = rgba_sides.size
+    comps = extract_alpha_components(rgba_sides, alpha_thresh=18, grid=128, dilate_px=1, min_frac=0.001)
+    left_img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    right_img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    has_l = False
+    has_r = False
+
+    for c in comps:
+        bx0, _, bx1, _ = c["box"]
+        im = c["image"]
+        if bx1 <= head_cx + 0.04:
+            left_img = Image.alpha_composite(left_img, im)
+            has_l = True
+        elif bx0 >= head_cx - 0.04:
+            right_img = Image.alpha_composite(right_img, im)
+            has_r = True
+        elif abs(c["cx"] - head_cx) > 0.12 and (bx1 - bx0) < 0.45:
+            # Asymmetric lock slightly crossing center — keep intact on its dominant side!
+            if c["cx"] < head_cx:
+                left_img = Image.alpha_composite(left_img, im)
+                has_l = True
+            else:
+                right_img = Image.alpha_composite(right_img, im)
+                has_r = True
+        else:
+            # Genuine bridging component (touches across top crown): find min-alpha vertical valley
+            a = im.getchannel("A")
+            apx = a.load()
+            sx0 = max(1, int(round((head_cx - 0.14) * W)))
+            sx1 = min(W - 2, int(round((head_cx + 0.14) * W)))
+            best_x = int(round(head_cx * W))
+            best_col = 1e18
+            for x in range(sx0, sx1 + 1):
+                col_sum = 0
+                for y in range(0, H, 2):
+                    col_sum += apx[x, y]
+                if col_sum < best_col:
+                    best_col = col_sum
+                    best_x = x
+            left_img.paste(im.crop((0, 0, best_x, H)), (0, 0), im.crop((0, 0, best_x, H)))
+            right_img.paste(im.crop((best_x, 0, W, H)), (best_x, 0), im.crop((best_x, 0, W, H)))
+            has_l = True
+            has_r = True
+
+    return (left_img if has_l and has_visible_pixels(left_img) else None, right_img if has_r and has_visible_pixels(right_img) else None)
+
+
+def compute_adaptive_hair_back_splits(
+    box_hb: tuple[float, float, float, float],
+    fg_occ: Image.Image,
+) -> tuple[list[float], list[float]]:
+    """
+    Derive `hairBack` interior grid splits from the actual eroded foreground occlusion
+    bbox instead of hardcoded Mika proportions.
+    """
+    W, H = fg_occ.size
+    bbox = fg_occ.getbbox()
+    if bbox is None or box_hb[2] <= box_hb[0] or box_hb[3] <= box_hb[1]:
+        return [0.0, 0.34, 0.66, 1.0], [0.0, 0.16, 0.45, 0.77, 1.0]
+    fx0, fy0, fx1, fy1 = bbox[0] / W, bbox[1] / H, bbox[2] / W, bbox[3] / H
+    bw = max(1e-4, box_hb[2] - box_hb[0])
+    bh = max(1e-4, box_hb[3] - box_hb[1])
+    lx0 = max(0.18, min(0.44, (fx0 - box_hb[0]) / bw))
+    lx1 = max(lx0 + 0.14, min(0.82, (fx1 - box_hb[0]) / bw))
+    ly0 = max(0.10, min(0.28, (fy0 - box_hb[1]) / bh))
+    ly2 = max(0.62, min(0.88, (fy1 - box_hb[1]) / bh))
+    ly1 = max(ly0 + 0.14, min(ly2 - 0.14, (ly0 + ly2) * 0.5))
+    return [0.0, round(lx0, 4), round(lx1, 4), 1.0], [0.0, round(ly0, 4), round(ly1, 4), round(ly2, 4), 1.0]
+
+
+def split_accessory_components(
+    rgba_acc: Image.Image | None,
+    cfg: dict,
+    explicit_acc_style: str | None,
+    bangs_sway: float,
+) -> list[dict]:
+    """
+    Split `accessory` into independent connected components and emit per-component
+    v2 `LayerDesc` definitions (e.g. separate Left Ear, Ahoge, Right Ear `BEND_TIP`
+    layers OR a single welded `RIGID` hairpin/hat/glasses layer — even mixed!).
+    """
+    if not has_visible_pixels(rgba_acc):
+        return []
+    assert rgba_acc is not None
+    if explicit_acc_style == "none":
+        return []
+
+    head_cx = float(cfg.get("headCx", 0.5))
+    head_cy = float(cfg.get("headCy", 0.44))
+    head_rx = float(cfg.get("headRx", 0.22))
+    head_ry = float(cfg.get("headRy", 0.24))
+    eye_box = cfg.get("eyeBox", [0.3, 0.42, 0.7, 0.56])
+    eye_cy = (float(eye_box[1]) + float(eye_box[3])) * 0.5
+
+    comps = extract_alpha_components(rgba_acc, alpha_thresh=18, grid=128, dilate_px=2, min_frac=0.0008)
+    if not comps:
+        return []
+
+    # Cap to at most 4 accessory components (keep total layers <= 15) by merging smallest into nearest
+    while len(comps) > 4:
+        comps.sort(key=lambda c: c["area"])
+        small = comps.pop(0)
+        nearest = min(
+            comps,
+            key=lambda c: (c["cx"] - small["cx"]) ** 2 + (c["cy"] - small["cy"]) ** 2,
+        )
+        nearest["image"] = Image.alpha_composite(nearest["image"], small["image"])
+        nearest["area"] += small["area"]
+        W, H = rgba_acc.size
+        bx0, by0, bx1, by1 = tight_bbox(nearest["image"], alpha_thresh=12, pad=0)
+        nearest["box"] = (bx0 / W, by0 / H, bx1 / W, by1 / H)
+        nearest["cx"] = (nearest["box"][0] + nearest["box"][2]) * 0.5
+        nearest["cy"] = (nearest["box"][1] + nearest["box"][3]) * 0.5
+    comps.sort(key=lambda c: c["cx"])
+
+    # Detect whether top-of-head components form a symmetric left+right ear pair
+    top_left = [c for c in comps if c["box"][2] < head_cx + 0.05 and c["cy"] < head_cy]
+    top_right = [c for c in comps if c["box"][0] > head_cx - 0.05 and c["cy"] < head_cy]
+    cfg_acc_style = str(cfg.get("accStyle", "none"))
+    has_ear_pair = (
+        explicit_acc_style in ("cat_ears_ahoge", "ears_only")
+        or (explicit_acc_style is None and len(top_left) >= 1 and len(top_right) >= 1)
+    )
+
+    # Single connected headband carrying cat ears (+ optional ahoge): keep welded so headband never tears,
+    # while preserving full ear fold + ahoge physics via BEND_LEGACY_CAT_EARS_AHOGE / BEND_LEGACY_EARS_ONLY!
+    if len(comps) == 1 and (
+        explicit_acc_style in ("cat_ears_ahoge", "ears_only")
+        or (explicit_acc_style is None and cfg_acc_style in ("cat_ears_ahoge", "ears_only"))
+    ):
+        c = comps[0]
+        bx0, by0, bx1, by1 = c["box"]
+        is_ahoge = (explicit_acc_style or cfg_acc_style) == "cat_ears_ahoge"
+        ear_seam = float(cfg.get("accEarSeamY", by1))
+        ahoge_seam = float(cfg.get("accAhogeSeamY", (by0 + by1) * 0.45))
+        return [
+            {
+                "key": "accessory",
+                "kind": "cat_ears_ahoge" if is_ahoge else "ears_only",
+                "image": c["image"],
+                "desc": {
+                    "parent": PARENT_HEAD_CAGE,
+                    "deformMode": DEFORM_BEND_TIP,
+                    "springGroup": 3 if is_ahoge else 4,  # BEND_LEGACY_CAT_EARS_AHOGE / EARS_ONLY
+                    "opacityParam": OPACITY_NONE,
+                    "flags": 0,
+                    "altTex": [255, 255, 255, 255],
+                    "crownDz": float(cfg.get("accDz", -0.04)),
+                    "tipDz": float(cfg.get("accDz", -0.04)),
+                    "rootY": ear_seam,
+                    "param0": 0.028,
+                    "param1": 0.036,
+                    "param2": max(0.08, ear_seam - by0),
+                    "param3": ahoge_seam,
+                },
+                "grid": (3, 2),
+            }
+        ]
+
+    out: list[dict] = []
+    for idx, c in enumerate(comps):
+        bx0, by0, bx1, by1 = c["box"]
+        bw = bx1 - bx0
+        bh = by1 - by0
+        cx = (bx0 + bx1) * 0.5
+        cy = (by0 + by1) * 0.5
+
+        if explicit_acc_style == "hairpin":
+            kind = "hairpin"
+        elif explicit_acc_style == "glasses":
+            kind = "glasses"
+        elif explicit_acc_style == "hat_rigid":
+            kind = "hat"
+        elif has_ear_pair and cy < head_cy and bx1 < head_cx + 0.04:
+            kind = "ear_l"
+        elif has_ear_pair and cy < head_cy and bx0 > head_cx - 0.04:
+            kind = "ear_r"
+        elif has_ear_pair and cy < head_cy - head_ry * 0.25 and abs(cx - head_cx) < head_rx * 0.55 and bw < head_rx * 1.1:
+            kind = "ahoge"
+        elif abs(cy - eye_cy) < head_ry * 0.32 and by0 > head_cy - head_ry * 0.55 and bw >= head_rx * 1.1:
+            kind = "glasses"
+        elif bx0 > head_cx - 0.04 or bx1 < head_cx + 0.04 or abs(cx - head_cx) > 0.08 or bw < head_rx * 1.25:
+            kind = "hairpin"
+        else:
+            kind = "hat"
+
+        if kind == "ear_l":
+            desc = {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_BEND_TIP,
+                "springGroup": BEND_EAR_L,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": -0.04,
+                "tipDz": -0.04,
+                "rootY": by1,
+                "param0": -0.028,
+                "param1": 0.036,
+                "param2": max(0.06, bh),
+                "param3": 0.0,
+            }
+            grid_rc = (1, 2)
+        elif kind == "ear_r":
+            desc = {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_BEND_TIP,
+                "springGroup": BEND_EAR_R,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": -0.04,
+                "tipDz": -0.04,
+                "rootY": by1,
+                "param0": 0.028,
+                "param1": 0.036,
+                "param2": max(0.06, bh),
+                "param3": 0.0,
+            }
+            grid_rc = (1, 2)
+        elif kind == "ahoge":
+            desc = {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_BEND_TIP,
+                "springGroup": BEND_AHOGE,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": -0.02,
+                "tipDz": -0.02,
+                "rootY": by1,
+                "param0": 0.045,
+                "param1": -0.008,
+                "param2": max(0.05, bh),
+                "param3": 0.0,
+            }
+            grid_rc = (1, 2)
+        elif kind == "glasses":
+            desc = {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_RIGID,
+                "springGroup": 0,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": float(cfg.get("accDz", 0.055)),
+                "tipDz": float(cfg.get("accDz", 0.055)),
+                "rootY": 0.0,
+                "param0": 0.0,
+                "param1": 0.0,
+                "param2": 0.0,
+                "param3": 0.0,
+            }
+            grid_rc = (2, 1)
+        elif kind == "hat":
+            desc = {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_RIGID,
+                "springGroup": 0,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": float(cfg.get("accDz", 0.02)),
+                "tipDz": float(cfg.get("accDz", 0.02)),
+                "rootY": 0.0,
+                "param0": 0.0,
+                "param1": 0.0,
+                "param2": -0.032,
+                "param3": 0.0,
+            }
+            grid_rc = (2, 1)
+        else:  # hairpin / side ribbon
+            dz = float(cfg.get("accDz", 0.065))
+            desc = {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_RIGID,
+                "springGroup": 0,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": dz,
+                "tipDz": dz,
+                "rootY": 0.0,
+                "param0": 0.0,
+                "param1": 0.0,
+                "param2": 0.004 * bangs_sway,
+                "param3": 0.0,
+            }
+            grid_rc = (2, 2)
+
+        out.append(
+            {
+                "key": "accessory" if len(comps) == 1 else f"acc_{kind}_{idx}",
+                "kind": kind,
+                "image": c["image"],
+                "desc": desc,
+                "grid": grid_rc,
+            }
+        )
+    return out
+
+
+def write_l2d_pak_v2(
+    out_path: Path,
+    slug: str,
+    display_name: str,
+    scale2x: bool,
+    rig_floats: list[float],
+    v2_layers: list[dict],
+    tex_entries: list[tuple[int, int, Image.Image]],
+) -> int:
+    """
+    Write a self-contained `.l2d.pak` v2 binary with 64-byte per-layer `LayerDesc`
+    headers matching `docs/CONTENT_PACK_SPEC.md`, `src/live2d/character_pack.plain.ts`,
+    and `programs/stopwatch/main/live2d_chars.c`.
+    """
+    assert len(rig_floats) == 24
+    assert len(v2_layers) <= L2D_MAX_LAYERS
+    body = bytearray()
+
+    # 16..40: id (24B)
+    id_bytes = slug.encode("ascii", errors="ignore")[:23]
+    body.extend(id_bytes + b"\x00" * (24 - len(id_bytes)))
+    # 40..64: display name (24B)
+    name_bytes = display_name.encode("utf-8")[:23]
+    body.extend(name_bytes + b"\x00" * (24 - len(name_bytes)))
+
+    # 64..160: 24 x f32 rig block
+    for f in rig_floats:
+        body.extend(struct.pack("<f", float(f)))
+
+    # 160..164: layerCount, texCount
+    body.extend(struct.pack("<HH", len(v2_layers), len(tex_entries)))
+
+    # Layer entries: 64-byte LayerDesc + restVerts + indices + fullIndices + align4
+    for layer_id, item in enumerate(v2_layers):
+        m = item["mesh"]
+        d = item["desc"]
+        verts = m.get("verts", [])
+        indices = m.get("indices", [])
+        full_indices = m.get("fullIndices") or []
+        bx = m.get("box", [0.0, 0.0, 0.0, 0.0])
+        alt = d.get("altTex", [255, 255, 255, 255])
+        tex_slot = int(m.get("texSlot", 255)) if len(verts) > 0 else 255
+        # 64-byte LayerDesc:
+        #   <BBBBBBH 4B HHHH 4f 7f  = 8 + 4 + 8 + 16 + 28 = 64 bytes!
+        body.extend(
+            struct.pack(
+                "<BBBBBBH4BHHHH4f7f",
+                layer_id,
+                tex_slot,
+                int(d.get("parent", PARENT_HEAD_CAGE)),
+                int(d.get("deformMode", DEFORM_RIGID)),
+                int(d.get("springGroup", 0)),
+                int(d.get("opacityParam", OPACITY_NONE)),
+                int(d.get("flags", 0)),
+                int(alt[0]),
+                int(alt[1]),
+                int(alt[2]),
+                int(alt[3]),
+                len(verts),
+                len(indices),
+                len(full_indices),
+                0,
+                float(bx[0]),
+                float(bx[1]),
+                float(bx[2]),
+                float(bx[3]),
+                float(d.get("crownDz", 0.0)),
+                float(d.get("tipDz", 0.0)),
+                float(d.get("rootY", 0.0)),
+                float(d.get("param0", 0.0)),
+                float(d.get("param1", 0.0)),
+                float(d.get("param2", 0.0)),
+                float(d.get("param3", 0.0)),
+            )
+        )
+        for v in verts:
+            body.extend(struct.pack("<6f", *(float(x) for x in v)))
+        for idx in indices:
+            body.extend(struct.pack("<H", int(idx)))
+        for idx in full_indices:
+            body.extend(struct.pack("<H", int(idx)))
+        while (16 + len(body)) % 4 != 0:
+            body.append(0)
+
+    # Texture table (4-byte aligned, identical layout to v1)
+    for tex_slot, psm, im in tex_entries:
+        while (16 + len(body)) % 4 != 0:
+            body.append(0)
+        pixels = encode_pocket_pixels(im, psm)
+        w, h = im.size
+        body.extend(struct.pack("<BBHHHII", tex_slot, psm, w, h, 0, len(pixels), 0))
+        body.extend(pixels)
+
+    total_size = 16 + len(body)
+    crc = zlib.crc32(body) & 0xFFFFFFFF
+    flags = 1 if scale2x else 0
+    prefix = struct.pack("<IHHII", L2D_PAK_MAGIC, L2D_PAK_VERSION_V2, flags, total_size, crc)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(prefix + bytes(body))
+    return total_size
+
+
 def auto_estimate_face_boxes(
     rgba_head: Image.Image,
     rgba_body: Image.Image,
@@ -1008,6 +1565,7 @@ def main():
     ap.add_argument("--physics", default=None, choices=list(PHYSICS_MAP.keys()))
     ap.add_argument("--ts-out", default=None, help="Optional TypeScript mesh output (used for built-in Mika)")
     ap.add_argument("--pak-out", default=None, help="Directory to write <name>-stopwatch.l2d.pak and <name>-tab5.l2d.pak")
+    ap.add_argument("--pak-version", type=int, default=2, choices=[1, 2], help="Output .l2d.pak format version (default: 2)")
     args = ap.parse_args()
 
     slug = args.name.strip().lower()
@@ -1077,22 +1635,21 @@ def main():
     rgba_front = key_layer(raw_front)
     rgba_acc = key_layer(raw_acc)
 
+    rgba_sides_raw = None
     if raw_hair_left is not None and raw_hair_right is not None:
         rgba_hair_left_full = key_layer(raw_hair_left)
         rgba_hair_right_full = key_layer(raw_hair_right)
     elif raw_sides is not None:
-        rgba_sides = key_layer(raw_sides)
-        rgba_hair_left_full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        rgba_hair_left_full.paste(rgba_sides.crop((0, 0, W // 2, H)), (0, 0))
-        rgba_hair_right_full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        rgba_hair_right_full.paste(rgba_sides.crop((W // 2, 0, W, H)), (W // 2, 0))
+        rgba_sides_raw = key_layer(raw_sides)
+        rgba_hair_left_full = None
+        rgba_hair_right_full = None
     else:
         rgba_hair_left_full = None
         rgba_hair_right_full = None
 
     # Build foreground hair/accessory exclusion mask so bangs & side locks never leak into eyes/expressions
     hair_mask = build_hair_exclusion_mask(
-        (W, H), [rgba_front, rgba_hair_left_full, rgba_hair_right_full, rgba_acc], dilate=5
+        (W, H), [rgba_front, rgba_sides_raw, rgba_hair_left_full, rgba_hair_right_full, rgba_acc], dilate=5
     )
 
     # Auto-detect face boxes & rig anchors, preserving exact Mika defaults when baking Mika without overrides
@@ -1120,6 +1677,12 @@ def main():
         cfg["defaultTheme"] = args.theme
     if args.physics is not None:
         cfg["defaultPhysics"] = args.physics
+
+    # Connected-component split of hair_sides relative to the actual headCx (never blind W // 2 slicing!)
+    if rgba_sides_raw is not None:
+        rgba_hair_left_full, rgba_hair_right_full = split_hair_sides_by_cc(
+            rgba_sides_raw, head_cx=float(cfg["headCx"])
+        )
 
     eye_box = tuple(float(x) for x in cfg["eyeBox"])
     mouth_box = tuple(float(x) for x in cfg["mouthBox"])
@@ -1247,26 +1810,73 @@ def main():
     acc_split_l = float(cfg.get("accSplitL", 0.37))
     acc_split_r = float(cfg.get("accSplitR", 0.66))
 
+    # Assemble rig parameters before building per-layer v2 LayerDesc entries
+    eye_center_y = float(cfg.get("eyeCenterY", eye_metrics.get("eyeCenterY", (eye_box[1] + eye_box[3]) * 0.5)))
+    iris_center_y = float(cfg.get("irisCenterY", eye_metrics.get("irisCenterY", eye_center_y - 0.003)))
+    mouth_center_y = float(cfg.get("mouthCenterY", (mouth_box[1] + mouth_box[3]) * 0.5))
+    acc_ear_seam_y = float(cfg.get("accEarSeamY", box_acc[3] if c_acc is not None else 0.36))
+    acc_ahoge_seam_y = float(cfg.get("accAhogeSeamY", (box_acc[1] + box_acc[3]) * 0.45 if c_acc is not None else 0.15))
+    if slug == "mika" and not rig_overrides:
+        eye_center_y, iris_center_y, mouth_center_y = 0.498, 0.495, 0.625
+        acc_ear_seam_y, acc_ahoge_seam_y = 0.36, 0.15
+
+    hair_back_sway = float(cfg.get("hairBackSway", 1.0 if c_hair_back is not None else 0.0))
+    hair_side_sway = float(cfg.get("hairSideSway", 1.0 if (c_hair_left is not None or c_hair_right is not None) else 0.0))
+    bangs_sway = float(cfg.get("bangsSway", 1.0))
+    default_theme_code = THEME_MAP.get(str(cfg.get("defaultTheme", "midnight")), 0)
+    default_phys_code = PHYSICS_MAP.get(str(cfg.get("defaultPhysics", "balanced")), 1)
+    eye_span_x = float(cfg.get("eyeSpanX", eye_metrics.get("eyeSpanX", 1.0)))
+    eye_span_y = float(cfg.get("eyeSpanY", eye_metrics.get("eyeSpanY", 1.0)))
+    body_pivot_y = float(cfg.get("bodyPivotY", 1.0))
+    default_acc_dz_map = {
+        "none": 0.0,
+        "cat_ears_ahoge": -0.04,
+        "ears_only": -0.04,
+        "hat_rigid": 0.02,
+        "glasses": 0.055,
+        "hairpin": 0.065,
+    }
+    acc_dz = float(cfg.get("accDz", default_acc_dz_map.get(acc_style_str, 0.0)))
+
+    hb_xs, hb_ys = (
+        compute_adaptive_hair_back_splits(box_hair_back, fg_occ)
+        if c_hair_back is not None
+        else ([0.0, 0.34, 0.66, 1.0], [0.0, 0.16, 0.45, 0.77, 1.0])
+    )
+
+    def adaptive_sz(im: Image.Image | None, budget: int, fallback: tuple[int, int]) -> tuple[int, int]:
+        if im is None:
+            return fallback
+        return choose_adaptive_tex_size(im.size[0], im.size[1], budget)
+
+    # Connected-component accessory decomposition (v2): splits multi-piece ears/ahoge/hairpins
+    # into independent per-piece layers while keeping single hairpins/ribbons welded!
+    explicit_acc_override = args.acc_style if args.acc_style is not None else rig_overrides.get("accStyle")
+    acc_components = (
+        split_accessory_components(rgba_acc, cfg, explicit_acc_override, bangs_sway)
+        if args.pak_version == 2
+        else []
+    )
+    if args.pak_version == 2 and len(acc_components) == 0 and c_acc is not None and acc_style_code != 0:
+        acc_components = split_accessory_components(rgba_acc, cfg, acc_style_str, bangs_sway)
+
     def build_acc_mesh(im: Image.Image) -> dict:
         if acc_style_code in (1, 2):
             ranges = [(0.0, acc_split_l), (acc_split_l, acc_split_r), (acc_split_r, 1.0)]
             return build_split_subquads_mesh(im, box_acc, ranges, alpha_thresh=16, pad=3)
         if acc_style_code == 5:
-            # Hairpin / side ribbon: single welded 2x2 grid conforms smoothly across head curvature with zero seams
             return build_occluded_pruned_grid_mesh(im, box_acc, 2, 2, None, pad_frac=0.035)
         return build_occluded_pruned_grid_mesh(im, box_acc, 2, 1, None, pad_frac=0.035)
 
-    # Layer export specs: (tex_slot, key, filename, image, size_1x, psm, builder_fn)
-    # All character layers use Alpha-sorted PSM_T8 (5): 1 B/px + 256-entry 8-bit
-    # ABGR CLUT -> full RGB565 color quality + 32-level Alpha5 + half the memory
-    # bandwidth of PSM_4444.
-    mesh_specs = [
+    # Core 11 structural layers (slots 0..10) with explicit v2 LayerDesc + adaptive texture aspect ratios!
+    # All character layers use Alpha-sorted PSM_T8 (5): 1 B/px + 256-entry 8-bit ABGR CLUT.
+    core_specs = [
         (
             0,
             "hairBack",
             f"{slug}_hair_back.png",
             c_hair_back,
-            (128, 128),
+            adaptive_sz(c_hair_back, 16384, (128, 128)),
             5,
             lambda im: build_occluded_pruned_grid_mesh(
                 im,
@@ -1275,27 +1885,72 @@ def main():
                 4,
                 fg_occ,
                 pad_frac=0.03,
-                x_splits=[0.0, 0.34, 0.66, 1.0],
-                y_splits=[0.0, 0.16, 0.45, 0.77, 1.0],
+                x_splits=hb_xs,
+                y_splits=hb_ys,
             ),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_PENDULUM_CHAIN,
+                "springGroup": SPRING_BACK,
+                "opacityParam": OPACITY_NONE,
+                "flags": LAYER_FLAG_STEP_THROTTLE,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": float(cfg.get("hairBackDz", -0.38)),
+                "rootY": float(cfg.get("hairRootY", 0.14)),
+                "param0": hair_back_sway,
+                "param1": 0.0,
+                "param2": -0.88,
+                "param3": 0.0,
+            },
         ),
         (
             1,
             "body",
             f"{slug}_body.png",
             c_body,
-            (128, 64),
+            adaptive_sz(c_body, 8192, (128, 64)),
             5,
             lambda im: build_occluded_pruned_grid_mesh(im, box_body, 1, 2, None, pad_frac=0.035),
+            {
+                "parent": PARENT_BODY,
+                "deformMode": DEFORM_BODY_TORSO,
+                "springGroup": 0,
+                "opacityParam": OPACITY_NONE,
+                "flags": LAYER_FLAG_STEP_THROTTLE,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": 0.0,
+                "rootY": body_pivot_y,
+                "param0": 0.0,
+                "param1": 0.0,
+                "param2": 0.0,
+                "param3": 0.0,
+            },
         ),
         (
             2,
             "headBase",
             f"{slug}_head_base.png",
             c_head,
-            (128, 128),
+            adaptive_sz(c_head, 16384, (128, 128)),
             5,
             lambda im: build_occluded_pruned_grid_mesh(im, box_head, 2, 2, None, pad_frac=0.035),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_CHEEK_PUFF,
+                "springGroup": 0,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": 0.0,
+                "rootY": 0.0,
+                "param0": eye_center_y + 0.01,
+                "param1": mouth_center_y + 0.10,
+                "param2": 0.0,
+                "param3": 0.0,
+            },
         ),
         (
             3,
@@ -1305,6 +1960,21 @@ def main():
             (64, 32),
             5,
             lambda im: build_split_subquads_mesh(im, blush_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=14, pad=2),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_RIGID,
+                "springGroup": 0,
+                "opacityParam": OPACITY_BLUSH,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": 0.0,
+                "rootY": 0.0,
+                "param0": 0.0,
+                "param1": 0.0,
+                "param2": 0.0,
+                "param3": 0.0,
+            },
         ),
         (
             4,
@@ -1314,6 +1984,21 @@ def main():
             (128, 64),
             5,
             lambda im: build_split_subquads_mesh(im, eye_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=16, pad=2),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_EYE_SCLERA,
+                "springGroup": EYE_SIDE_BOTH,
+                "opacityParam": OPACITY_HIDE_EYES_CLOSED,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": 0.0,
+                "rootY": eye_center_y,
+                "param0": eye_span_x,
+                "param1": eye_span_y,
+                "param2": 0.0,
+                "param3": 0.0,
+            },
         ),
         (
             5,
@@ -1323,6 +2008,21 @@ def main():
             (128, 64),
             5,
             lambda im: build_split_subquads_mesh(im, eye_box, [(0.0, 0.5), (0.5, 1.0)], alpha_thresh=16, pad=2),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_EYE_IRIS,
+                "springGroup": EYE_SIDE_BOTH,
+                "opacityParam": OPACITY_HIDE_EYES_CLOSED,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": 0.0,
+                "rootY": iris_center_y,
+                "param0": eye_span_x,
+                "param1": eye_span_y,
+                "param2": 0.0,
+                "param3": 0.0,
+            },
         ),
         (
             6,
@@ -1340,6 +2040,21 @@ def main():
                 pad=2,
                 sub_cols=2,
             ),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_EYE_LASH,
+                "springGroup": EYE_SIDE_BOTH,
+                "opacityParam": OPACITY_NONE,
+                "flags": LAYER_FLAG_WINK_OVERLAY,
+                "altTex": [12, 13, 255, 255],
+                "crownDz": 0.015,
+                "tipDz": 0.015,
+                "rootY": eye_center_y,
+                "param0": eye_span_x,
+                "param1": eye_span_y,
+                "param2": 0.0,
+                "param3": 0.0,
+            },
         ),
         (
             7,
@@ -1357,44 +2072,153 @@ def main():
                 pad=2,
                 sub_cols=2,
             ),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_MOUTH,
+                "springGroup": 0,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [14, 15, 16, 255],
+                "crownDz": 0.025,
+                "tipDz": 0.025,
+                "rootY": mouth_center_y,
+                "param0": 0.013,
+                "param1": 0.0,
+                "param2": 0.0,
+                "param3": 0.0,
+            },
         ),
         (
             8,
             "hairLeft",
             f"{slug}_hair_left.png",
             c_hair_left,
-            (64, 128),
+            adaptive_sz(c_hair_left, 8192, (64, 128)),
             5,
             lambda im: build_silhouette_strip_mesh(im, box_hair_left, 1, 2, pad_frac=0.04),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_PENDULUM_CHAIN,
+                "springGroup": SPRING_LEFT,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": float(cfg.get("hairSideDz", 0.035)),
+                "rootY": float(cfg.get("hairRootY", 0.14)),
+                "param0": hair_side_sway,
+                "param1": -1.0,
+                "param2": 0.60,
+                "param3": 0.0,
+            },
         ),
         (
             9,
             "hairRight",
             f"{slug}_hair_right.png",
             c_hair_right,
-            (64, 128),
+            adaptive_sz(c_hair_right, 8192, (64, 128)),
             5,
             lambda im: build_silhouette_strip_mesh(im, box_hair_right, 1, 2, pad_frac=0.04),
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_PENDULUM_CHAIN,
+                "springGroup": SPRING_RIGHT,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": float(cfg.get("hairSideDz", 0.035)),
+                "rootY": float(cfg.get("hairRootY", 0.14)),
+                "param0": hair_side_sway,
+                "param1": 1.0,
+                "param2": 0.60,
+                "param3": 0.0,
+            },
         ),
         (
             10,
             "hairFront",
             f"{slug}_hair_front.png",
             c_hair_front,
-            (128, 128),
+            adaptive_sz(c_hair_front, 16384, (128, 128)),
             5,
             lambda im: build_occluded_pruned_grid_mesh(im, box_hair_front, 2, 1, None, pad_frac=0.03),
-        ),
-        (
-            11,
-            "accessory",
-            f"{slug}_accessory.png",
-            c_acc if acc_style_code != 0 else None,
-            (128, 64),
-            5,
-            build_acc_mesh,
+            {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_PENDULUM_CHAIN,
+                "springGroup": SPRING_BANGS,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.0,
+                "tipDz": float(cfg.get("hairFrontDz", 0.075)),
+                "rootY": float(cfg.get("hairRootY", 0.14)),
+                "param0": bangs_sway,
+                "param1": 0.0,
+                "param2": 0.46,
+                "param3": 0.0,
+            },
         ),
     ]
+
+    # Append accessory layers:
+    #   - v2: one independent welded layer per connected component (tex slots 11, 17, 18, 19...)
+    #   - v1: single slot 11
+    mesh_specs = list(core_specs)
+    if args.pak_version == 2 and len(acc_components) > 0:
+        acc_tex_slots = [11, 17, 18, 19]
+        per_comp_budget = 8192 if len(acc_components) == 1 else 4096
+        for idx, comp in enumerate(acc_components):
+            c_im, c_box = crop_structural(comp["image"])
+            if c_im is None:
+                continue
+            t_slot = acc_tex_slots[idx]
+            key = comp["key"]
+            fname = f"{slug}_accessory.png" if len(acc_components) == 1 else f"{slug}_{key}.png"
+            g_cols, g_rows = comp["grid"]
+            sz = adaptive_sz(c_im, per_comp_budget, (64, 64))
+            mesh_specs.append(
+                (
+                    t_slot,
+                    key,
+                    fname,
+                    c_im,
+                    sz,
+                    5,
+                    lambda im, bx=c_box, gc=g_cols, gr=g_rows: build_occluded_pruned_grid_mesh(
+                        im, bx, gc, gr, None, pad_frac=0.035
+                    ),
+                    comp["desc"],
+                )
+            )
+    else:
+        mesh_specs.append(
+            (
+                11,
+                "accessory",
+                f"{slug}_accessory.png",
+                c_acc if acc_style_code != 0 else None,
+                adaptive_sz(c_acc, 8192, (128, 64)),
+                5,
+                build_acc_mesh,
+                {
+                    "parent": PARENT_HEAD_CAGE,
+                    "deformMode": DEFORM_RIGID,
+                    "springGroup": 0,
+                    "opacityParam": OPACITY_NONE,
+                    "flags": 0,
+                    "altTex": [255, 255, 255, 255],
+                    "crownDz": acc_dz,
+                    "tipDz": acc_dz,
+                    "rootY": 0.0,
+                    "param0": 0.0,
+                    "param1": 0.0,
+                    "param2": 0.004 * bangs_sway if acc_style_code == 5 else 0.0,
+                    "param3": 0.0,
+                },
+            )
+        )
 
     extra_textures = [
         (12, f"{slug}_eyes_happy.png", eyes_happy, (128, 64), 5),
@@ -1410,6 +2234,7 @@ def main():
 
     images_manifest: dict[str, dict] = {}
     meshes: dict[str, dict] = {}
+    v2_layers: list[dict] = []
     pak_tex_1x: list[tuple[int, int, Image.Image]] = []
     pak_tex_2x: list[tuple[int, int, Image.Image]] = []
     total_psram_1x = 0
@@ -1419,9 +2244,9 @@ def main():
     layer_mask = 0
     expr_mask = 0
 
-    for tex_slot, key, fname, im, sz, psm, builder in mesh_specs:
+    for layer_idx, (tex_slot, key, fname, im, sz, psm, builder, desc) in enumerate(mesh_specs):
         if im is None:
-            meshes[key] = {
+            empty_mesh = {
                 "texture": "",
                 "texSlot": 255,
                 "box": [0.0, 0.0, 0.0, 0.0],
@@ -1431,7 +2256,10 @@ def main():
                 "cellsTotal": 0,
                 "screenAreaFrac": 0.0,
             }
-            print(f"   {key:10s}: (absent / optional layer omitted)")
+            meshes[key] = empty_mesh
+            if args.pak_version == 1:
+                v2_layers.append({"key": key, "mesh": empty_mesh, "desc": desc})
+            print(f"   {key:12s}: (absent / optional layer omitted)")
             continue
         save_dual(im, sz, out_1x, out_2x, out_dual, fname)
         im_1x = im.resize(sz, Image.Resampling.LANCZOS)
@@ -1446,7 +2274,9 @@ def main():
         mesh["texture"] = fname
         mesh["texSlot"] = tex_slot
         meshes[key] = mesh
-        layer_mask |= 1 << tex_slot
+        v2_layers.append({"key": key, "mesh": mesh, "desc": desc})
+        if layer_idx < 16:
+            layer_mask |= 1 << layer_idx
         total_tris += len(mesh["indices"]) // 3
         total_verts += len(mesh["verts"])
         total_area_frac += mesh["screenAreaFrac"]
@@ -1454,8 +2284,8 @@ def main():
         if mesh.get("fullIndices"):
             extra_note = f" (full={len(mesh['fullIndices'])//3} tris)"
         print(
-            f"   {key:10s}: crop={im.size[0]:3d}x{im.size[1]:3d} -> tex={sz[0]:3d}x{sz[1]:3d} "
-            f"(psm={psm}) | cells={mesh['cellsKept']:2d}/{mesh['cellsTotal']:2d} "
+            f"   {key:12s}: crop={im.size[0]:3d}x{im.size[1]:3d} -> tex={sz[0]:3d}x{sz[1]:3d} "
+            f"(psm={psm}, mode={desc['deformMode']}, dz={desc['crownDz']:+.2f}->{desc['tipDz']:+.2f}) "
             f"| verts={len(mesh['verts']):2d} tris={len(mesh['indices'])//3:2d}{extra_note} "
             f"| area={mesh['screenAreaFrac']*100:4.1f}%"
         )
@@ -1475,34 +2305,16 @@ def main():
         save_dual(im, sz, out_1x, out_2x, out_dual, fname)
         images_manifest[f"images/{fname}"] = {"psm": psm, "linear": False}
 
-    (out_dir / "images.json").write_text(json.dumps(images_manifest, indent=2) + "\n")
-
-    # Assemble 24-float rig config for `.l2d.pak` and `character.json`
-    eye_center_y = float(cfg.get("eyeCenterY", eye_metrics.get("eyeCenterY", (eye_box[1] + eye_box[3]) * 0.5)))
-    iris_center_y = float(cfg.get("irisCenterY", eye_metrics.get("irisCenterY", eye_center_y - 0.003)))
-    mouth_center_y = float(cfg.get("mouthCenterY", (mouth_box[1] + mouth_box[3]) * 0.5))
-    acc_ear_seam_y = float(cfg.get("accEarSeamY", box_acc[3] if c_acc is not None else 0.36))
-    acc_ahoge_seam_y = float(cfg.get("accAhogeSeamY", (box_acc[1] + box_acc[3]) * 0.45 if c_acc is not None else 0.15))
-    if slug == "mika" and not rig_overrides:
-        eye_center_y, iris_center_y, mouth_center_y = 0.498, 0.495, 0.625
-        acc_ear_seam_y, acc_ahoge_seam_y = 0.36, 0.15
-
-    hair_back_sway = float(cfg.get("hairBackSway", 1.0 if c_hair_back is not None else 0.0))
-    hair_side_sway = float(cfg.get("hairSideSway", 1.0 if (c_hair_left is not None or c_hair_right is not None) else 0.0))
-    bangs_sway = float(cfg.get("bangsSway", 1.0))
-    default_theme_code = THEME_MAP.get(str(cfg.get("defaultTheme", "midnight")), 0)
-    default_phys_code = PHYSICS_MAP.get(str(cfg.get("defaultPhysics", "balanced")), 1)
-    eye_span_x = float(cfg.get("eyeSpanX", eye_metrics.get("eyeSpanX", 1.0)))
-    eye_span_y = float(cfg.get("eyeSpanY", eye_metrics.get("eyeSpanY", 1.0)))
-    default_acc_dz_map = {
-        "none": 0.0,
-        "cat_ears_ahoge": -0.04,
-        "ears_only": -0.04,
-        "hat_rigid": 0.02,
-        "glasses": 0.055,
-        "hairpin": 0.065,
-    }
-    acc_dz = float(cfg.get("accDz", default_acc_dz_map.get(acc_style_str, 0.0)))
+    images_json_path = out_dir / "images.json"
+    if images_json_path.exists():
+        try:
+            prev_manifest = json.loads(images_json_path.read_text())
+            for k, v in prev_manifest.items():
+                if k.startswith("images/bg_") and k not in images_manifest:
+                    images_manifest[k] = v
+        except Exception:
+            pass
+    images_json_path.write_text(json.dumps(images_manifest, indent=2) + "\n")
 
     rig_floats = [
         float(cfg["headCx"]),
@@ -1528,25 +2340,32 @@ def main():
         float(layer_mask),
         float(expr_mask),
         acc_dz,
-        0.0,
+        body_pivot_y,
     ]
 
-    # Write self-contained `.l2d.pak` v1 binaries for StopWatch (@1x) and Tab5 (@2x)
+    # Write self-contained `.l2d.pak` (v2 default, v1 optional) for StopWatch (@1x) and Tab5 (@2x)
     pak_sw = pak_out_dir / f"{slug}-stopwatch.l2d.pak"
     pak_t5 = pak_out_dir / f"{slug}-tab5.l2d.pak"
-    sz_sw = write_l2d_pak(pak_sw, slug, display_name, False, rig_floats, meshes, pak_tex_1x)
-    sz_t5 = write_l2d_pak(pak_t5, slug, display_name, True, rig_floats, meshes, pak_tex_2x)
+    if args.pak_version == 2:
+        sz_sw = write_l2d_pak_v2(pak_sw, slug, display_name, False, rig_floats, v2_layers, pak_tex_1x)
+        sz_t5 = write_l2d_pak_v2(pak_t5, slug, display_name, True, rig_floats, v2_layers, pak_tex_2x)
+    else:
+        sz_sw = write_l2d_pak(pak_sw, slug, display_name, False, rig_floats, meshes, pak_tex_1x)
+        sz_t5 = write_l2d_pak(pak_t5, slug, display_name, True, rig_floats, meshes, pak_tex_2x)
 
     # Save complete character.json metadata for Agent QA & tooling
     char_meta = {
         "id": slug,
         "name": display_name,
+        "pakVersion": args.pak_version,
+        "layerCount": len(v2_layers),
         "rig": {
             "headCx": rig_floats[0],
             "headCy": rig_floats[1],
             "headRx": rig_floats[2],
             "headRy": rig_floats[3],
             "neckY": rig_floats[4],
+            "bodyPivotY": body_pivot_y,
             "eyeCenterY": eye_center_y,
             "irisCenterY": iris_center_y,
             "mouthCenterY": mouth_center_y,
@@ -1563,6 +2382,17 @@ def main():
             "mouthBox": list(mouth_box),
             "blushBox": list(blush_box),
         },
+        "layers": [
+            {
+                "id": idx,
+                "key": item["key"],
+                "texSlot": item["mesh"]["texSlot"],
+                "verts": len(item["mesh"]["verts"]),
+                "tris": len(item["mesh"]["indices"]) // 3,
+                "desc": item["desc"],
+            }
+            for idx, item in enumerate(v2_layers)
+        ],
         "metrics": {
             "vertices": total_verts,
             "triangles": total_tris,
@@ -1657,8 +2487,12 @@ def main():
         "accessory": (255, 230, 110, 220),
         "eyeLash": (255, 100, 130, 200),
     }
-    for k, col in palette.items():
-        m = meshes[k]
+    for k, m in meshes.items():
+        col = palette.get(k)
+        if col is None and k.startswith("acc_"):
+            col = (255, 230, 110, 220)
+        if col is None or not m["verts"]:
+            continue
         vs = m["verts"]
         idxs = m["indices"]
         for t in range(0, len(idxs), 3):
@@ -1682,11 +2516,13 @@ def main():
     preview.save(out_dir / "preview_mesh_wireframe.png", "PNG")
     comp.save(out_dir / "preview_composite.png", "PNG")
 
-    # 4x3 layer inspection contact sheet for Agent QA
+    # Dynamic 4xN layer inspection contact sheet for Agent QA (supports up to 16 v2 layers)
+    grid_keys = list(meshes.keys())
+    grid_rows = max(3, (len(grid_keys) + 3) // 4)
     CELL = 160
-    grid = Image.new("RGBA", (CELL * 4, CELL * 3), (18, 22, 34, 255))
+    grid = Image.new("RGBA", (CELL * 4, CELL * grid_rows), (18, 22, 34, 255))
     gd = ImageDraw.Draw(grid)
-    for idx, key in enumerate(CANONICAL_LAYERS):
+    for idx, key in enumerate(grid_keys):
         gx = (idx % 4) * CELL
         gy = (idx // 4) * CELL
         # Checkerboard backing to spot chroma halo / leftover pixels immediately

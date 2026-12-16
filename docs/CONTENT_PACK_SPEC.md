@@ -1,12 +1,73 @@
-# Pocket-Chara Content Pack & Sync Protocol Specification (v1)
+# Pocket-Chara Content Pack & Sync Protocol Specification (v2)
 
-Pocket-Chara separates the **device runtime** (ESP32-S3 / ESP32-P4 firmware + pure PocketJS `ui.*` + Live2D rig + Motion Scheduler) from **hot-swappable content packs** stored in `/spiflash/` and delivered via **Pull-on-Demand Sync**:
+Pocket-Chara separates the **device runtime** (ESP32-S3 / ESP32-P4 firmware + pure PocketJS `ui.*` + data-driven Live2D rig + Motion Scheduler) from **hot-swappable content packs** stored in `/spiflash/` and delivered via **Pull-on-Demand Sync**:
 
 | Pack Type | Extension | Magic | Directory on Device | Typical Size | Purpose |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Character | `.l2d.pak` (alias `.char.pak`) | `L2DP` | `/spiflash/chars/` | 140–220 KiB (`PSM_T8`) | Layered character textures + rig/mesh offsets |
+| Character | `.l2d.pak` (alias `.char.pak`) | `L2DP` (v2 / v1) | `/spiflash/chars/` | 140–180 KiB (`@1x PSM_T8`) | Data-driven multi-layer character pack (up to 16 layers, 24 adaptive-aspect textures, 6 deform primitives) |
 | Scene | `.scene.pak` | `SCNP` | `/spiflash/scenes/` | 60–512 KiB | Background (`PSM_5650`/`PSM_T8`) + optional foreground overlay (`PSM_T8`, e.g. desk, window frame, snow) |
 | Motion | `.mot.pak` | `MOTP` | `/spiflash/motions/` | 1.5–6 KiB (`OXBC v5`) | Modern TypeScript reactive animation / mini-behavior compiled to QuickJS-Oxide bytecode |
+
+---
+
+## 0. Character Pack (`.l2d.pak` v2, Magic `L2DP`)
+
+`.l2d.pak` v2 replaces hardcoded 12-layer / `accStyle` assumptions with a **data-driven per-layer table** (up to **16 layers** and **24 textures**, 100% backward-compatible with v1 packs via a lossless load-time adapter). Every multi-byte field is little-endian.
+
+### Header (`0..64`, 64 bytes — shared with v1)
+| Offset | Size | Type | Field |
+| :--- | :--- | :--- | :--- |
+| `0` | 4 | `u32` | Magic `"L2DP"` (`0x5044324C`) |
+| `4` | 2 | `u16` | Format version (`2`; v1 = `1` still accepted) |
+| `6` | 2 | `u16` | Flags (bit 0 = `@2x` Tab5 scale; `0` = `@1x` StopWatch scale) |
+| `8` | 4 | `u32` | `totalSize` (bytes) |
+| `12` | 4 | `u32` | `crc32` (IEEE CRC-32 of bytes `[16..totalSize]`) |
+| `16` | 24 | `char[24]` | Null-padded ASCII slug `id` |
+| `40` | 24 | `char[24]` | Null-padded UTF-8 display `name` |
+
+### Global Rig Block (`64..160`, 96 bytes = `24 × f32`)
+- `[0..4]` `headCx, headCy, headRx, headRy, neckY` (3×3 head warp lattice ellipsoid + neck pivot)
+- `[5..7]` `eyeCenterY, irisCenterY, mouthCenterY`
+- `[8..12]` `accSplitL, accSplitR, accEarSeamY, accAhogeSeamY, accStyle` (legacy inspection metadata)
+- `[13..15]` `hairBackSway, hairSideSway, bangsSway`
+- `[16..17]` `defaultTheme (0..2)`, `defaultPhysics (0..2)`
+- `[18..19]` `eyeSpanX, eyeSpanY`
+- `[20..21]` `layerMask, exprMask`
+- `[22]` `accDz` (legacy summary)
+- `[23]` **`bodyPivotY`** (`0` defaults to `1.0` bottom-flush bust; `< 1.0` supports chibi full-body / floating sprites)
+
+### Section Counts (`160..164`, 4 bytes)
+- `u16 layerCount` (`1..16`), `u16 texCount` (`1..24`)
+
+### Layer Entries (`layerCount` entries in draw order, each 4-byte aligned)
+Each v2 layer entry begins with a **64-byte `LayerDesc` header**, immediately followed by `restVerts (f32[vc*6])`, `indices (u16[ic])`, `fullIndices (u16[fullIc])`, and 4-byte alignment padding:
+
+| Rel Offset | Size | Type | Field | Meaning |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | 1 | `u8` | `layerId` | Draw slot index (`0..15`) |
+| `1` | 1 | `u8` | `texSlot` | Primary texture slot (`0..23`, or `255` empty) |
+| `2` | 1 | `u8` | `parent` | `0 = HEAD_CAGE`, `1 = BODY`, `2 = STAGE` |
+| `3` | 1 | `u8` | `deformMode` | `0=RIGID`, `1=BODY_TORSO`, `2=PENDULUM_CHAIN`, `3=BEND_TIP`, `4=EYE_SCLERA`, `5=EYE_IRIS`, `6=EYE_LASH`, `7=MOUTH`, `8=CHEEK_PUFF` |
+| `4` | 1 | `u8` | `springGroup` | `PENDULUM_CHAIN`: `0=back,1=left,2=right,3=bangs`; `BEND_TIP`: `0=earL,1=earR,2=ahoge`; `EYE_*`: `0=both(gx<0.5),1=leftOnly,2=rightOnly` |
+| `5` | 1 | `u8` | `opacityParam` | `0 = opaque(1.0)`, `1 = blush (<0.12 hides)`, `2 = hideWhenEyesClosed` |
+| `6` | 2 | `u16` | `flags` | Bit 0 (`0x01`) = `STEP_THROTTLE_HALF_PX`; Bit 1 (`0x02`) = `WINK_OVERLAY_SOURCE` |
+| `8` | 4 | `u8[4]` | `altTex` | Alternate texture slots (`255` = none): `EYE_LASH` `[happy, blink]`; `MOUTH` `[happy, surprised, shy]` |
+| `12` | 2 | `u16` | `vertexCount` | Vertex count `vc` |
+| `14` | 2 | `u16` | `indexCount` | Index count `ic` |
+| `16` | 2 | `u16` | `fullIndexCount` | Optional un-hollowed index count `fullIc` |
+| `18` | 2 | `u16` | `reserved` | `0` |
+| `20` | 16 | `f32[4]` | `box` | Normalized stage bbox `[x0, y0, x1, y1]` |
+| `36` | 4 | `f32` | `crownDz` | 3D depth at `gy = 0` (top/root) |
+| `40` | 4 | `f32` | `tipDz` | 3D depth at `gy = 1` (bottom/tip) |
+| `44` | 4 | `f32` | `rootY` | Weld/seam/pivot Y (`PENDULUM_CHAIN` root `gy`, `BEND_TIP` stage `seamY`, `BODY_TORSO` `pivotY`, `EYE/MOUTH` `centerY`) |
+| `48` | 4 | `f32` | `param0` | Mode param 0 (`PENDULUM`: `swayScale`; `BEND_TIP`: `dirX`; `EYE`: `spanX`; `MOUTH`: `cornerLift`; `CHEEK_PUFF`: `yLo`) |
+| `52` | 4 | `f32` | `param1` | Mode param 1 (`PENDULUM`: `foreshortenDir -1/0/+1`; `BEND_TIP`: `dirY`; `EYE`: `spanY`; `CHEEK_PUFF`: `yHi`) |
+| `56` | 4 | `f32` | `param2` | Mode param 2 (`PENDULUM`: `refLen`, negative enables spread; `BEND_TIP`: `tipSpan`; `RIGID`: `>0` bangsCoupling / `<0` bounceCoupling) |
+| `60` | 4 | `f32` | `param3` | Reserved (`0.0`) |
+
+### Texture Table (`texCount` entries, 4-byte aligned — shared with v1)
+- `u8 texSlot (0..23)`, `u8 psm (2=PSM_4444, 3=PSM_8888, 5=PSM_T8)`, `u16 width`, `u16 height`, `u16 flags`, `u32 byteLength`, `u32 reserved`, `u8[byteLength] rawPixels`.
+- Dimensions adapt per layer crop aspect ratio within the StopWatch `@1x` pixel budget (e.g. `128×64`, `96×96`, `64×128`, `128×128`, `64×64`, `64×32`).
 
 ---
 

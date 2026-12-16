@@ -5,7 +5,7 @@ description: Create, visually QA, bake, preview, and deploy custom anime humanoi
 
 # Live2D Character Maker (M5Stack StopWatch & Tab5)
 
-Turn any anime humanoid concept (text prompt **or** an existing anime portrait/OC/sticker sheet) into a self-contained `.l2d.pak` (**~159 KiB @1x** Alpha-sorted `PSM_T8` for StopWatch at **26–33 FPS** with `OP.setMeshCage` + pure PocketJS `ui.*`, **~573 KiB @2x** for Tab5 with live face tracking), visually verify every layer & turn pose, preview it in the QuickJS-Oxide WASM simulator, and deploy it directly to M5Stack hardware via Pull-on-Demand Sync, Wi-Fi SoftAP, or USB storage flash.
+Turn any anime humanoid concept (text prompt **or** an existing anime portrait/OC/sticker sheet) into a self-contained **`.l2d.pak` v2** (**~159 KiB @1x** Alpha-sorted `PSM_T8` with self-describing per-layer `LayerDesc` and adaptive texture aspect ratios for StopWatch at **26–33 FPS** with `OP.setMeshCage` + pure PocketJS `ui.*`, **~573 KiB @2x** for Tab5 with live face tracking), visually verify every layer & turn pose, preview it in the QuickJS-Oxide WASM simulator, and deploy it directly to M5Stack hardware via Pull-on-Demand Sync, Wi-Fi SoftAP, or USB storage flash.
 
 > **Scope**: Anime humanoid bust-up portraits (girls, boys, chibi, short/long hair, optional headwear/ears/glasses/hairpins). Users supply their own `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) for Nano Banana 3 layer generation/decomposition.
 > For custom reactive animations (`.mot.pak`) and custom backgrounds (`.scene.pak`), see [`skills/pocket-chara-motion-maker/SKILL.md`](../pocket-chara-motion-maker/SKILL.md) and [`docs/CONTENT_PACK_SPEC.md`](../../docs/CONTENT_PACK_SPEC.md).
@@ -75,9 +75,9 @@ Optional flags for non-default anime silhouettes:
 
 ---
 
-## Step 3 — Bake ArtMeshes & Pack Alpha-Sorted `PSM_T8` `.l2d.pak`
+## Step 3 — Bake ArtMeshes & Pack `.l2d.pak` v2 (Self-Describing `LayerDesc` + Adaptive `PSM_T8`)
 
-Run the baker to chromakey, extract color-agnostic eyes (`eyeSclera` / `eyeIris` / `eyeLash`) and expressions, build foreground-occluded hollow `hairBack` & pruned 2D ArtMeshes (~101 verts / ~73 tris), auto-classify `accStyle`, encode Alpha-sorted `PSM_T8` textures (1 B/px + 256-entry ABGR CLUT — full RGB565 color + 32-level Alpha5 at half the PSRAM bandwidth of `PSM_4444`), and emit both StopWatch (`@1x`) and Tab5 (`@2x`) `.l2d.pak` binaries plus QA previews:
+Run the baker to chromakey, extract color-agnostic eyes (`eyeSclera` / `eyeIris` / `eyeLash`) and expressions, build foreground-occluded hollow `hairBack` (adaptive hollowing splits) & pruned 2D ArtMeshes (~101 verts / ~73 tris), split independent connected components for `hair_sides` and multi-piece `accessory` layers into up to **16 self-describing v2 `LayerDesc` entries** (zero hardcoded `cat_ears_ahoge` assumptions in runtime!), auto-select **adaptive power-of-two texture aspect ratios** (e.g. `64×128` portrait for tall ribbons/hairpins vs `128×64` landscape for wide ears/glasses at identical PSRAM), encode Alpha-sorted `PSM_T8` textures (1 B/px + 256-entry ABGR CLUT — full RGB565 color + 32-level Alpha5 at half the PSRAM bandwidth of `PSM_4444`), and emit both StopWatch (`@1x`) and Tab5 (`@2x`) `.l2d.pak` v2 binaries plus QA previews:
 
 ```sh
 bun run bake:character -- \
@@ -88,13 +88,13 @@ bun run bake:character -- \
   --theme <midnight|sakura|ocean>
 ```
 
-> **Accessory Style Auto-Detection (`--acc-style`)**:
-> `bake-live2d-mesh.py` automatically classifies `accessory` from its bounding box relative to the head rig (`auto_detect_acc_style`):
-> - **`hairpin`** (single-side clip / ribbon, off-center or compact): welded `2×2` continuous mesh + positive front depth `accDz = +0.065` (sits flush on bangs, NEVER split into 3 quads).
-> - **`glasses`** (centered over `eyeBox`): welded `2×1` mesh + `accDz = +0.055`.
-> - **`hat_rigid`** (solid dome across top of head): welded `2×1` mesh + `accDz = +0.02`.
-> - **`cat_ears_ahoge` / `ears_only`** (symmetric separated left & right peaks across top of head): 3-zone ear/ahoge split mesh + `accDz = -0.04`.
-> - Pass `--acc-style <none|cat_ears_ahoge|ears_only|hat_rigid|glasses|hairpin>` explicitly whenever you want to override auto-detection.
+> **v2 Layer Topology & Accessory Auto-Classification (`--acc-style`)**:
+> `bake-live2d-mesh.py` uses connected-component analysis (`split_accessory_components`) + bounding-box analysis (`auto_detect_acc_style`) to emit explicit per-layer `LayerDesc` entries (`DEFORM_RIGID`, `DEFORM_PENDULUM_CHAIN`, `DEFORM_BEND_TIP`, etc.):
+> - **Single-component `hairpin` / ribbon** (off-center or compact): welded `2×2` `DEFORM_RIGID` mesh (`basisCount = 0`), positive front depth `crownDz = tipDz = +0.065`, and adaptive portrait/landscape texture (`64×128` or `128×64`).
+> - **Single-component `glasses` / `hat_rigid`**: welded `2×1` `DEFORM_RIGID` mesh with appropriate front depth (`+0.055` / `+0.02`).
+> - **Connected headband + cat ears (`cat_ears_ahoge` / `ears_only`)**: single welded `3×2` `DEFORM_BEND_TIP` mesh so headbands never split across seams.
+> - **Separate multi-piece accessories** (e.g. disconnected left ear + right ear + ahoge, or dual ribbons): automatically split into independent v2 layers (up to `16` total layers / `24` texture slots) with per-piece `DEFORM_BEND_TIP` or `DEFORM_RIGID` descriptors!
+> - Pass `--acc-style <none|cat_ears_ahoge|ears_only|hat_rigid|glasses|hairpin>` explicitly whenever you want to override auto-detection, or `--pak-version 1` only if targeting legacy v1 firmware.
 
 Outputs in `assets/characters/<slug>/`:
 - `<slug>-stopwatch.l2d.pak` (**~159 KiB @1x** `PSM_T8` — **REQUIRED for ESP32-S3 StopWatch**)

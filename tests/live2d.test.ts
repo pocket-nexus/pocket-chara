@@ -731,25 +731,57 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
     stepLive2DEngine(16.67);
   });
 
-  test("baked PocketJS and Sora packs use welded hairpin accessories with positive front depth", async () => {
+  test("baked PocketJS, Sora, and Mika v2 packs carry self-describing LayerDesc, adaptive textures, and welded accessories", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
+    const {
+      DEFORM_BEND_TIP,
+      DEFORM_BODY_TORSO,
+      DEFORM_PENDULUM_CHAIN,
+      DEFORM_RIGID,
+      L2D_PAK_VERSION_V2,
+      LAYER_FLAG_STEP_THROTTLE,
+      BEND_EAR_L,
+      BEND_EAR_R,
+      BEND_AHOGE,
+      packLayerDescToFloats,
+    } = await import("../src/live2d/character_pack.plain");
     const root = resolve(import.meta.dir, "..");
     for (const [slug, suffix] of [
       ["pocketjs", "stopwatch"],
       ["pocketjs", "tab5"],
       ["sora", "stopwatch"],
       ["sora", "tab5"],
+      ["mika", "stopwatch"],
     ] as const) {
       const pakPath = resolve(root, `assets/characters/${slug}/${slug}-${suffix}.l2d.pak`);
       const bytes = new Uint8Array(readFileSync(pakPath));
       const parsed = parseL2dPak(bytes);
-      expect(parsed.pack.rig.accStyle).toBe(5); // ACC_STYLE_HAIRPIN
-      expect(parsed.pack.rig.accDz).toBeGreaterThan(0.04);
+      expect(parsed.pack.version).toBe(L2D_PAK_VERSION_V2);
+      expect(parsed.pack.meshes.length).toBeGreaterThanOrEqual(12);
+      // hairBack & body carry data-driven step throttle flags
+      expect(parsed.pack.meshes[0]!.desc.deformMode).toBe(DEFORM_PENDULUM_CHAIN);
+      expect((parsed.pack.meshes[0]!.desc.flags & LAYER_FLAG_STEP_THROTTLE) !== 0).toBe(true);
+      expect(parsed.pack.meshes[1]!.desc.deformMode).toBe(DEFORM_BODY_TORSO);
+
       const acc = parsed.pack.meshes[11]!;
-      expect(acc.vertexCount).toBeGreaterThanOrEqual(4);
-      expect(acc.vertexCount).toBeLessThanOrEqual(9);
-      // Verify single connected welded component (never 3 disconnected cat-ear subquads)
+      if (slug === "mika") {
+        expect(acc.desc.deformMode).toBe(DEFORM_BEND_TIP);
+        expect(acc.desc.crownDz).toBeLessThan(0);
+      } else {
+        expect(acc.desc.deformMode).toBe(DEFORM_RIGID);
+        expect(acc.desc.crownDz).toBeGreaterThan(0.04);
+        expect(acc.vertexCount).toBeGreaterThanOrEqual(4);
+        expect(acc.vertexCount).toBeLessThanOrEqual(9);
+      }
+      // PocketJS tall hairpin+ribbon (246x355) receives portrait 64x128 @1x (128x256 @2x) adaptive texture!
+      if (slug === "pocketjs") {
+        const accTex = parsed.textures.find((t) => t.texSlot === acc.texSlot)!;
+        expect(accTex).toBeDefined();
+        expect(accTex.height).toBeGreaterThan(accTex.width);
+      }
+
+      // Verify single connected welded accessory component (zero split seams)
       const adj = Array.from({ length: acc.vertexCount }, () => new Set<number>());
       for (let i = 0; i < acc.indexCount; i += 3) {
         const a = acc.indices[i]!;
@@ -772,5 +804,122 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
       }
       expect(seen.size).toBe(acc.vertexCount);
     }
+
+    // Verify v2 multi-accessory (14 layers: earL + ahoge + earR + rigid hairpin) via C bridge & OP.setMeshCage!
+    const pjsBytes = new Uint8Array(
+      readFileSync(resolve(root, "assets/characters/pocketjs/pocketjs-stopwatch.l2d.pak")),
+    );
+    const pjs = parseL2dPak(pjsBytes).pack;
+    const baseAcc = pjs.meshes[11]!;
+    const extraLayers = [
+      ...pjs.meshes,
+      {
+        ...baseAcc,
+        key: "acc_ear_l",
+        texSlot: 17,
+        desc: {
+          ...baseAcc.desc,
+          layerId: 12,
+          texSlot: 17,
+          deformMode: DEFORM_BEND_TIP,
+          springGroup: BEND_EAR_L,
+          crownDz: -0.04,
+          tipDz: -0.04,
+          rootY: 0.34,
+          param0: -0.028,
+          param1: 0.036,
+          param2: 0.16,
+        },
+      },
+      {
+        ...baseAcc,
+        key: "acc_ahoge",
+        texSlot: 18,
+        desc: {
+          ...baseAcc.desc,
+          layerId: 13,
+          texSlot: 18,
+          deformMode: DEFORM_BEND_TIP,
+          springGroup: BEND_AHOGE,
+          crownDz: -0.02,
+          tipDz: -0.02,
+          rootY: 0.18,
+          param0: 0.045,
+          param1: -0.008,
+          param2: 0.12,
+        },
+      },
+    ];
+    const packedDescs: number[] = new Array(extraLayers.length * 16).fill(0);
+    for (let i = 0; i < extraLayers.length; i++) {
+      packLayerDescToFloats(extraLayers[i]!.desc, packedDescs, i * 16);
+    }
+    const handles = Array.from({ length: 24 }, (_, i) => 500 + i);
+    const rigFloats = [
+      pjs.rig.headCx, pjs.rig.headCy, pjs.rig.headRx, pjs.rig.headRy, pjs.rig.neckY,
+      pjs.rig.eyeCenterY, pjs.rig.irisCenterY, pjs.rig.mouthCenterY,
+      0.37, 0.66, 0.36, 0.15, 5, 1, 1, 1, 0, 1, pjs.rig.eyeSpanX, pjs.rig.eyeSpanY,
+      0x3fff, 0x1f, 0.065, 1.0,
+    ];
+    let sent = false;
+    (globalThis as { m5?: unknown }).m5 = {
+      sync(
+        cbNum?: (k: string, v: number) => void,
+        cbTxt?: (k: string, v: string) => void,
+        cbArr?: (k: string, v: number[]) => void,
+      ) {
+        if (!sent && cbNum && cbTxt && cbArr) {
+          sent = true;
+          cbNum("charBuiltin", 0);
+          cbNum("charVersion", 2);
+          cbNum("charLayerCount", extraLayers.length);
+          cbTxt("charId", "multiacc");
+          cbTxt("charName", "MultiAcc");
+          cbNum("charCount", 2);
+          cbNum("charIndex", 1);
+          cbArr("charRig", rigFloats);
+          cbArr("charLayerDescs", packedDescs);
+          cbArr("charTexHandles", handles);
+          for (let i = 0; i < extraLayers.length; i++) {
+            const m = extraLayers[i]!;
+            const full = m.fullIndices ?? [];
+            cbArr(`charMesh${i}`, [
+              m.vertexCount, m.indexCount, full.length, m.texSlot,
+              ...m.box, ...m.restVerts, ...m.indices, ...full,
+            ]);
+          }
+          cbNum("charGen", 2);
+        }
+      },
+      request() {},
+    };
+    const host = installMockPocketUi({ enableCage: true });
+    const app = mountStopWatchApp();
+    host.tick(app.frame, 2);
+    expect(getLive2DStateSnapshot().characterId).toBe("multiacc");
+    // Rigid hairpin (slot 11) uses basisCount=0; single-component BEND_TIP ear/ahoge (slots 12,13) use basisCount=1!
+    const cageEntries = [...host.cageCalls.values()];
+    expect(cageEntries.length).toBeGreaterThanOrEqual(11);
+    const basisCounts = cageEntries.map((c) => c.basisCount);
+    expect(basisCounts.filter((b) => b === 0).length).toBeGreaterThanOrEqual(2);
+    expect(basisCounts.filter((b) => b === 1).length).toBe(2);
+    expect(BEND_EAR_R).toBe(1);
+
+    // Regression: DEFORM_EYE_LASH falls back to submitJsFallbackLayer during
+    // blinks/winks even when OP.setMeshCage is enabled; every vertex must stay finite!
+    host.meshCalls.clear();
+    setLive2DMood("wink");
+    host.tick(app.frame, 8);
+    let checkedJsMeshes = 0;
+    for (const call of host.meshCalls.values()) {
+      if (call.byteLen <= 8 || call.vcount <= 0) continue;
+      checkedJsMeshes++;
+      for (let i = 0; i < call.vcount; i++) {
+        const v = readMeshVert(call.bytes, i);
+        expect(Number.isFinite(v.x)).toBe(true);
+        expect(Number.isFinite(v.y)).toBe(true);
+      }
+    }
+    expect(checkedJsMeshes).toBeGreaterThanOrEqual(2);
   });
 });
