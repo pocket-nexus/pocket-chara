@@ -13,9 +13,10 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
-CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
-# Keep .flash.rodata in QIO Flash (80MHz): StopWatch has 8MB PSRAM, and
-# IROM (~4.0MB) + DROM (~2.8MB) would leave too little PSRAM for framebuffers + JS heap.
+# Keep .flash.text and .flash.rodata in 80MHz QIO Flash (32KB I-Cache):
+# StopWatch has 8MB PSRAM, and copying ~4.2MB of .flash.text into PSRAM leaves
+# <1MB heap, starving 512KB scenic backgrounds and causing fragmentation/OOM.
+# CONFIG_SPIRAM_FETCH_INSTRUCTIONS is not set
 # CONFIG_SPIRAM_RODATA is not set
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_FREERTOS_HZ=1000

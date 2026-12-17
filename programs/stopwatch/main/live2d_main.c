@@ -186,7 +186,7 @@ void app_main(void) {
    * between character swaps, keeping heap_res ~725 KiB with O(1) memory forever. */
   config.js_heap_limit = 752 * 1024;
   config.js_prefer_psram = true;
-  config.js_texture_budget = 768 * 1024;
+  config.js_texture_budget = 3 * 1024 * 1024;
   config.js_gc_growth = 128 * 1024;
   config.js_stack_limit = 96 * 1024;
   config.task_stack_bytes = 128 * 1024;
