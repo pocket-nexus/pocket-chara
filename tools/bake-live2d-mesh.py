@@ -56,6 +56,9 @@ DEFORM_EYE_IRIS = 5
 DEFORM_EYE_LASH = 6
 DEFORM_MOUTH = 7
 DEFORM_CHEEK_PUFF = 8
+DEFORM_EYEBROW = 9
+DEFORM_FX_OVERLAY = 10
+DEFORM_FLIPBOOK = 11
 
 SPRING_BACK = 0
 SPRING_LEFT = 1
@@ -73,6 +76,7 @@ EYE_SIDE_RIGHT = 2
 OPACITY_NONE = 0
 OPACITY_BLUSH = 1
 OPACITY_HIDE_EYES_CLOSED = 2
+OPACITY_FX = 3
 
 LAYER_FLAG_STEP_THROTTLE = 1 << 0
 LAYER_FLAG_WINK_OVERLAY = 1 << 1
@@ -870,10 +874,10 @@ def choose_adaptive_tex_size(
     """
     Pick a power-of-two texture size (tw, th) within `max_pixels` whose aspect
     ratio closely matches `(crop_w, crop_h)` so tall ribbons/hairpins get `64x128`
-    instead of being vertically squashed into `128x64`.
+    and wide detailed torsos/back-hair get `256x256` / `256x128` without blur.
     """
     aspect = max(0.15, min(6.0, float(max(1, crop_w)) / float(max(1, crop_h))))
-    dims = [d for d in (32, 64, 128) if min_dim <= d <= max_dim]
+    dims = [d for d in (32, 64, 128, 256) if min_dim <= d <= max_dim]
     best = (min_dim, min_dim)
     best_score = 1e9
     for tw in dims:
@@ -1152,8 +1156,10 @@ def split_accessory_components(
             kind = "ear_l"
         elif has_ear_pair and cy < head_cy and bx0 > head_cx - 0.04:
             kind = "ear_r"
-        elif has_ear_pair and cy < head_cy - head_ry * 0.25 and abs(cx - head_cx) < head_rx * 0.55 and bw < head_rx * 1.1:
+        elif by0 < head_cy - head_ry * 0.70 and cy < head_cy - head_ry * 0.42 and abs(cx - head_cx) < head_rx * 0.65 and bw < head_rx * 1.15:
             kind = "ahoge"
+        elif cy > eye_cy + 0.03 and bw < head_rx * 0.55 and bh < head_ry * 0.85:
+            kind = "earring"
         elif abs(cy - eye_cy) < head_ry * 0.32 and by0 > head_cy - head_ry * 0.55 and bw >= head_rx * 1.1:
             kind = "glasses"
         elif bx0 > head_cx - 0.04 or bx1 < head_cx + 0.04 or abs(cx - head_cx) > 0.08 or bw < head_rx * 1.25:
@@ -1206,9 +1212,26 @@ def split_accessory_components(
                 "crownDz": -0.02,
                 "tipDz": -0.02,
                 "rootY": by1,
-                "param0": 0.045,
-                "param1": -0.008,
+                "param0": 0.052,
+                "param1": -0.010,
                 "param2": max(0.05, bh),
+                "param3": 0.0,
+            }
+            grid_rc = (1, 2)
+        elif kind == "earring":
+            desc = {
+                "parent": PARENT_HEAD_CAGE,
+                "deformMode": DEFORM_PENDULUM_CHAIN,
+                "springGroup": SPRING_LEFT if cx < head_cx else SPRING_RIGHT,
+                "opacityParam": OPACITY_NONE,
+                "flags": 0,
+                "altTex": [255, 255, 255, 255],
+                "crownDz": 0.01,
+                "tipDz": 0.025,
+                "rootY": 0.08,
+                "param0": 1.45,
+                "param1": 0.0,
+                "param2": 0.28,
                 "param3": 0.0,
             }
             grid_rc = (1, 2)
@@ -1611,6 +1634,9 @@ def main():
     raw_no_iris = load_raw_opt("eyes_no_iris")
     raw_happy = load_raw_opt("expr_happy")
     raw_blink = load_raw_opt("eyes_closed") or load_raw_opt("expr_blink")
+    raw_shock = load_raw_opt("expr_shock")
+    raw_smug = load_raw_opt("expr_smug")
+    raw_eyebrows = load_raw_opt("eyebrows")
     raw_hair_back = load_raw_opt("hair_back")
     raw_body = load_raw("body")
     raw_head = load_raw("head_base")
@@ -1634,6 +1660,7 @@ def main():
     rgba_head = key_layer(raw_head)
     rgba_front = key_layer(raw_front)
     rgba_acc = key_layer(raw_acc)
+    rgba_eyebrows = key_layer(raw_eyebrows)
 
     rgba_sides_raw = None
     if raw_hair_left is not None and raw_hair_right is not None:
@@ -1768,7 +1795,54 @@ def main():
     mouth_calm = extract_diff_layer(
         raw_master, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=36.0, exclude_mask=hair_mask
     )
-    mouth_surprised = draw_mouth_surprised((64, 64), line_rgb=line_rgb)
+
+    eyes_shock = None
+    mouth_shock = None
+    if raw_shock is not None:
+        raw_shock_r = raw_shock.resize((W, H), Image.Resampling.LANCZOS) if raw_shock.size != (W, H) else raw_shock
+        eyes_shock = clean_eye_expression_layer(
+            extract_diff_layer(
+                raw_shock_r,
+                raw_head_resized,
+                eye_box,
+                threshold_lo=12.0,
+                threshold_hi=34.0,
+                exclude_mask=hair_mask,
+                skin_filter=True,
+            ),
+            eye_metrics=eye_metrics,
+            keep_open_eye=True,
+        )
+        m_shk = extract_diff_layer(
+            raw_shock_r, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=38.0, exclude_mask=hair_mask
+        )
+        if has_visible_pixels(m_shk, alpha_thresh=16, min_pixels=18):
+            mouth_shock = m_shk
+
+    eyes_smug = None
+    mouth_playful = None
+    if raw_smug is not None:
+        raw_smug_r = raw_smug.resize((W, H), Image.Resampling.LANCZOS) if raw_smug.size != (W, H) else raw_smug
+        eyes_smug = clean_eye_expression_layer(
+            extract_diff_layer(
+                raw_smug_r,
+                raw_head_resized,
+                eye_box,
+                threshold_lo=13.0,
+                threshold_hi=36.0,
+                exclude_mask=hair_mask,
+                skin_filter=True,
+            ),
+            eye_metrics=eye_metrics,
+            keep_open_eye=True,
+        )
+        m_ply = extract_diff_layer(
+            raw_smug_r, raw_head_resized, mouth_box, threshold_lo=14.0, threshold_hi=38.0, exclude_mask=hair_mask
+        )
+        if has_visible_pixels(m_ply, alpha_thresh=16, min_pixels=18):
+            mouth_playful = m_ply
+
+    mouth_surprised = mouth_shock if mouth_shock is not None else draw_mouth_surprised((64, 64), line_rgb=line_rgb)
     mouth_shy = draw_mouth_shy((64, 64), line_rgb=line_rgb)
     blush = draw_blush((64, 32))
     p_heart = draw_particle_heart((32, 32))
@@ -1789,6 +1863,7 @@ def main():
     c_hair_right, box_hair_right = crop_structural(rgba_hair_right_full)
     c_hair_front, box_hair_front = crop_structural(rgba_front)
     c_acc, box_acc = crop_structural(rgba_acc)
+    c_eyebrows, box_eyebrows = crop_structural(rgba_eyebrows)
 
     # Foreground occlusion mask for back-hair overdraw pruning
     fg_occ = Image.new("L", (W, H), 0)
@@ -1828,6 +1903,8 @@ def main():
     eye_span_x = float(cfg.get("eyeSpanX", eye_metrics.get("eyeSpanX", 1.0)))
     eye_span_y = float(cfg.get("eyeSpanY", eye_metrics.get("eyeSpanY", 1.0)))
     body_pivot_y = float(cfg.get("bodyPivotY", 1.0))
+    rest_yaw = float(cfg.get("restYaw", 0.0))
+    rest_roll = float(cfg.get("restRoll", 0.0))
     default_acc_dz_map = {
         "none": 0.0,
         "cat_ears_ahoge": -0.04,
@@ -1844,10 +1921,15 @@ def main():
         else ([0.0, 0.34, 0.66, 1.0], [0.0, 0.16, 0.45, 0.77, 1.0])
     )
 
-    def adaptive_sz(im: Image.Image | None, budget: int, fallback: tuple[int, int]) -> tuple[int, int]:
+    def adaptive_sz(
+        im: Image.Image | None,
+        budget: int,
+        fallback: tuple[int, int],
+        max_dim: int = 128,
+    ) -> tuple[int, int]:
         if im is None:
             return fallback
-        return choose_adaptive_tex_size(im.size[0], im.size[1], budget)
+        return choose_adaptive_tex_size(im.size[0], im.size[1], budget, max_dim=max_dim)
 
     # Connected-component accessory decomposition (v2): splits multi-piece ears/ahoge/hairpins
     # into independent per-piece layers while keeping single hairpins/ribbons welded!
@@ -1876,7 +1958,7 @@ def main():
             "hairBack",
             f"{slug}_hair_back.png",
             c_hair_back,
-            adaptive_sz(c_hair_back, 16384, (128, 128)),
+            adaptive_sz(c_hair_back, 65536, (256, 256), max_dim=256),
             5,
             lambda im: build_occluded_pruned_grid_mesh(
                 im,
@@ -1909,7 +1991,7 @@ def main():
             "body",
             f"{slug}_body.png",
             c_body,
-            adaptive_sz(c_body, 8192, (128, 64)),
+            adaptive_sz(c_body, 65536, (256, 256), max_dim=256),
             5,
             lambda im: build_occluded_pruned_grid_mesh(im, box_body, 1, 2, None, pad_frac=0.035),
             {
@@ -1948,8 +2030,8 @@ def main():
                 "rootY": 0.0,
                 "param0": eye_center_y + 0.01,
                 "param1": mouth_center_y + 0.10,
-                "param2": 0.0,
-                "param3": 0.0,
+                "param2": rest_yaw,
+                "param3": rest_roll,
             },
         ),
         (
@@ -2035,7 +2117,7 @@ def main():
                 im,
                 eye_box,
                 [(0.0, 0.45), (0.55, 1.0)],
-                mask_images=[eye_lash, eyes_happy, eyes_blink],
+                mask_images=[m for m in (eye_lash, eyes_happy, eyes_blink, eyes_shock, eyes_smug) if m is not None],
                 alpha_thresh=24,
                 pad=2,
                 sub_cols=2,
@@ -2067,7 +2149,7 @@ def main():
                 im,
                 mouth_box,
                 [(0.0, 1.0)],
-                mask_images=[mouth_calm, mouth_happy, mouth_surprised, mouth_shy],
+                mask_images=[m for m in (mouth_calm, mouth_happy, mouth_surprised, mouth_shy, mouth_playful) if m is not None],
                 alpha_thresh=20,
                 pad=2,
                 sub_cols=2,
@@ -2162,22 +2244,70 @@ def main():
         ),
     ]
 
-    # Append accessory layers:
-    #   - v2: one independent welded layer per connected component (tex slots 11, 17, 18, 19...)
-    #   - v1: single slot 11
+    # Dynamically allocate optional v2 extra texture slots from [17..23] (zero slot collisions!)
+    next_extra_slot = 17
+
+    def alloc_extra_slot() -> int:
+        nonlocal next_extra_slot
+        if next_extra_slot >= L2D_MAX_TEX_SLOTS:
+            return 255
+        s = next_extra_slot
+        next_extra_slot += 1
+        return s
+
+    # Append optional independent eyebrow layer (`DEFORM_EYEBROW`, drawn above bangs!)
     mesh_specs = list(core_specs)
+    if args.pak_version == 2 and c_eyebrows is not None:
+        brow_slot = alloc_extra_slot()
+        if brow_slot < L2D_MAX_TEX_SLOTS:
+            brow_cy = (box_eyebrows[1] + box_eyebrows[3]) * 0.5
+            mesh_specs.append(
+                (
+                    brow_slot,
+                    "eyebrows",
+                    f"{slug}_eyebrows.png",
+                    c_eyebrows,
+                    (128, 32),
+                    5,
+                    lambda im, bx=box_eyebrows: build_split_subquads_mesh(
+                        im, bx, [(0.0, 0.48), (0.52, 1.0)], alpha_thresh=16, pad=2
+                    ),
+                    {
+                        "parent": PARENT_HEAD_CAGE,
+                        "deformMode": DEFORM_EYEBROW,
+                        "springGroup": EYE_SIDE_BOTH,
+                        "opacityParam": OPACITY_NONE,
+                        "flags": 0,
+                        "altTex": [255, 255, 255, 255],
+                        "crownDz": 0.028,
+                        "tipDz": 0.028,
+                        "rootY": brow_cy,
+                        "param0": float(cfg.get("browLiftScale", 0.024)),
+                        "param1": float(cfg.get("browAngleScale", 0.014)),
+                        "param2": 0.0,
+                        "param3": 0.0,
+                    },
+                )
+            )
+
+    # Append accessory layers:
+    #   - v2: one independent welded layer per connected component (slot 11 + dynamic extra slots)
+    #   - v1: single slot 11
     if args.pak_version == 2 and len(acc_components) > 0:
-        acc_tex_slots = [11, 17, 18, 19]
         per_comp_budget = 8192 if len(acc_components) == 1 else 4096
         for idx, comp in enumerate(acc_components):
             c_im, c_box = crop_structural(comp["image"])
             if c_im is None:
                 continue
-            t_slot = acc_tex_slots[idx]
+            t_slot = 11 if idx == 0 else alloc_extra_slot()
+            if t_slot >= L2D_MAX_TEX_SLOTS:
+                continue
             key = comp["key"]
             fname = f"{slug}_accessory.png" if len(acc_components) == 1 else f"{slug}_{key}.png"
             g_cols, g_rows = comp["grid"]
-            sz = adaptive_sz(c_im, per_comp_budget, (64, 64))
+            is_large_acc = max(c_im.size[0], c_im.size[1]) >= 400
+            comp_budget = 32768 if (len(acc_components) == 1 and is_large_acc) else per_comp_budget
+            sz = adaptive_sz(c_im, comp_budget, (64, 64), max_dim=256 if is_large_acc else 128)
             mesh_specs.append(
                 (
                     t_slot,
@@ -2227,6 +2357,23 @@ def main():
         (15, f"{slug}_mouth_surprised.png", mouth_surprised, (64, 64), 5),
         (16, f"{slug}_mouth_shy.png", mouth_shy, (64, 64), 5),
     ]
+    if args.pak_version == 2:
+        # Wire optional exaggerated shock/smug eye & mouth swaps into eyeLash/mouth altTex
+        if eyes_shock is not None and has_visible_pixels(eyes_shock, alpha_thresh=16, min_pixels=18):
+            shk_slot = alloc_extra_slot()
+            if shk_slot < L2D_MAX_TEX_SLOTS:
+                extra_textures.append((shk_slot, f"{slug}_eyes_shock.png", eyes_shock, (128, 64), 5))
+                mesh_specs[6][7]["altTex"][2] = shk_slot
+        if eyes_smug is not None and has_visible_pixels(eyes_smug, alpha_thresh=16, min_pixels=18):
+            smg_slot = alloc_extra_slot()
+            if smg_slot < L2D_MAX_TEX_SLOTS:
+                extra_textures.append((smg_slot, f"{slug}_eyes_smug.png", eyes_smug, (128, 64), 5))
+                mesh_specs[6][7]["altTex"][3] = smg_slot
+        if mouth_playful is not None and has_visible_pixels(mouth_playful, alpha_thresh=16, min_pixels=18):
+            ply_slot = alloc_extra_slot()
+            if ply_slot < L2D_MAX_TEX_SLOTS:
+                extra_textures.append((ply_slot, f"{slug}_mouth_playful.png", mouth_playful, (64, 64), 5))
+                mesh_specs[7][7]["altTex"][3] = ply_slot
     particle_textures = [
         ("particle_heart.png", p_heart, (32, 32), 5),
         ("particle_star.png", p_star, (32, 32), 5),
@@ -2366,6 +2513,8 @@ def main():
             "headRy": rig_floats[3],
             "neckY": rig_floats[4],
             "bodyPivotY": body_pivot_y,
+            "restYaw": rest_yaw,
+            "restRoll": rest_roll,
             "eyeCenterY": eye_center_y,
             "irisCenterY": iris_center_y,
             "mouthCenterY": mouth_center_y,
@@ -2484,6 +2633,7 @@ def main():
         "hairLeft": (255, 120, 200, 210),
         "hairRight": (255, 120, 200, 210),
         "hairFront": (120, 220, 255, 200),
+        "eyebrows": (140, 255, 100, 220),
         "accessory": (255, 230, 110, 220),
         "eyeLash": (255, 100, 130, 200),
     }

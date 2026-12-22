@@ -28,6 +28,7 @@ function parseArgs(argv) {
     inspect: null,
     pak: null,
     paks: [],
+    scenes: [],
     url: "http://192.168.4.1",
     usb: false,
     port: null,
@@ -45,6 +46,10 @@ function parseArgs(argv) {
     else if (a === "--paks") {
       while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
         opts.paks.push(argv[++i]);
+      }
+    } else if (a === "--scenes") {
+      while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+        opts.scenes.push(argv[++i]);
       }
     } else if (a === "--url") opts.url = argv[++i];
     else if (a === "--usb") opts.usb = true;
@@ -152,8 +157,10 @@ function pushOverUsbStorage(opts) {
   }
   const stageDir = path.resolve("dist/storage-stage");
   const charsDir = path.join(stageDir, "chars");
+  const scenesDir = path.join(stageDir, "scenes");
   rmSync(stageDir, { recursive: true, force: true });
   mkdirSync(charsDir, { recursive: true });
+  if (opts.scenes.length > 0) mkdirSync(scenesDir, { recursive: true });
 
   let totalBytes = 0;
   let firstId = null;
@@ -164,6 +171,18 @@ function pushOverUsbStorage(opts) {
     copyFileSync(abs, path.join(charsDir, fname));
     if (!firstId) firstId = parsed.pack.id;
     console.log(`  Staged ${fname} (${parsed.pack.name}, ${(bytes.byteLength / 1024).toFixed(1)} KiB)`);
+  }
+  for (const s of opts.scenes) {
+    const abs = path.resolve(s);
+    if (!existsSync(abs)) throw new Error(`Scene file not found: ${abs}`);
+    const bytes = readFileSync(abs);
+    if (bytes.byteLength < 64 || bytes.subarray(0, 4).toString("ascii") !== "SCNP") {
+      throw new Error(`Invalid .scene.pak header: ${abs}`);
+    }
+    totalBytes += bytes.byteLength;
+    const base = path.basename(abs).replace(/-stopwatch(?=\.scene\.pak$)/i, "");
+    copyFileSync(abs, path.join(scenesDir, base));
+    console.log(`  Staged scene ${base} (${(bytes.byteLength / 1024).toFixed(1)} KiB)`);
   }
   if (totalBytes > opts.size - 196 * 1024) {
     throw new Error(

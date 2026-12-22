@@ -2,43 +2,45 @@
   "id": "pocketjs",
   "name": "PocketJS",
   "pakVersion": 2,
-  "layerCount": 12,
+  "layerCount": 15,
   "rig": {
-    "headCx": 0.5,
-    "headCy": 0.4087,
-    "headRx": 0.2427,
-    "headRy": 0.2313,
-    "neckY": 0.6848,
+    "headCx": 0.495,
+    "headCy": 0.425,
+    "headRx": 0.225,
+    "headRy": 0.23,
+    "neckY": 0.665,
     "bodyPivotY": 1.0,
-    "eyeCenterY": 0.5002,
-    "irisCenterY": 0.5007,
-    "mouthCenterY": 0.58775,
-    "accStyle": "hairpin",
-    "accDz": 0.065,
+    "restYaw": -0.22,
+    "restRoll": 0.09,
+    "eyeCenterY": 0.4779,
+    "irisCenterY": 0.4784,
+    "mouthCenterY": 0.5800000000000001,
+    "accStyle": "hat_rigid",
+    "accDz": 0.02,
     "accSplitL": 0.37,
     "accSplitR": 0.66,
-    "eyeSpanX": 1.3892,
-    "eyeSpanY": 0.4158,
-    "hairBackSway": 1.0,
-    "hairSideSway": 1.0,
+    "eyeSpanX": 0.9185,
+    "eyeSpanY": 0.4524,
+    "hairBackSway": 1.05,
+    "hairSideSway": 1.05,
     "bangsSway": 1.0,
     "eyeBox": [
-      0.2806,
-      0.4204,
-      0.7194,
-      0.5713
+      0.322,
+      0.405,
+      0.63,
+      0.54
     ],
     "mouthBox": [
-      0.4113,
-      0.5414,
-      0.5887,
-      0.6341
+      0.405,
+      0.54,
+      0.515,
+      0.62
     ],
     "blushBox": [
-      0.2993,
-      0.4941,
-      0.7007,
-      0.6097
+      0.325,
+      0.498,
+      0.585,
+      0.578
     ]
   },
   "layers": [
@@ -47,7 +49,7 @@
       "key": "hairBack",
       "texSlot": 0,
       "verts": 18,
-      "tris": 19,
+      "tris": 20,
       "desc": {
         "parent": 0,
         "deformMode": 2,
@@ -63,7 +65,7 @@
         "crownDz": 0.0,
         "tipDz": -0.38,
         "rootY": 0.14,
-        "param0": 1.0,
+        "param0": 1.05,
         "param1": 0.0,
         "param2": -0.88,
         "param3": 0.0
@@ -117,10 +119,10 @@
         "crownDz": 0.0,
         "tipDz": 0.0,
         "rootY": 0.0,
-        "param0": 0.5102,
-        "param1": 0.68775,
-        "param2": 0.0,
-        "param3": 0.0
+        "param0": 0.4879,
+        "param1": 0.68,
+        "param2": -0.22,
+        "param3": 0.09
       }
     },
     {
@@ -170,9 +172,9 @@
         ],
         "crownDz": 0.0,
         "tipDz": 0.0,
-        "rootY": 0.5002,
-        "param0": 1.3892,
-        "param1": 0.4158,
+        "rootY": 0.4779,
+        "param0": 0.9185,
+        "param1": 0.4524,
         "param2": 0.0,
         "param3": 0.0
       }
@@ -197,9 +199,9 @@
         ],
         "crownDz": 0.0,
         "tipDz": 0.0,
-        "rootY": 0.5007,
-        "param0": 1.3892,
-        "param1": 0.4158,
+        "rootY": 0.4784,
+        "param0": 0.9185,
+        "param1": 0.4524,
         "param2": 0.0,
         "param3": 0.0
       }
@@ -219,14 +221,14 @@
         "altTex": [
           12,
           13,
-          255,
-          255
+          20,
+          21
         ],
         "crownDz": 0.015,
         "tipDz": 0.015,
-        "rootY": 0.5002,
-        "param0": 1.3892,
-        "param1": 0.4158,
+        "rootY": 0.4779,
+        "param0": 0.9185,
+        "param1": 0.4524,
         "param2": 0.0,
         "param3": 0.0
       }
@@ -247,11 +249,11 @@
           14,
           15,
           16,
-          255
+          22
         ],
         "crownDz": 0.025,
         "tipDz": 0.025,
-        "rootY": 0.58775,
+        "rootY": 0.5800000000000001,
         "param0": 0.013,
         "param1": 0.0,
         "param2": 0.0,
@@ -279,7 +281,7 @@
         "crownDz": 0.0,
         "tipDz": 0.035,
         "rootY": 0.14,
-        "param0": 1.0,
+        "param0": 1.05,
         "param1": -1.0,
         "param2": 0.6,
         "param3": 0.0
@@ -306,7 +308,7 @@
         "crownDz": 0.0,
         "tipDz": 0.035,
         "rootY": 0.14,
-        "param0": 1.0,
+        "param0": 1.05,
         "param1": 1.0,
         "param2": 0.6,
         "param3": 0.0
@@ -341,10 +343,91 @@
     },
     {
       "id": 11,
-      "key": "accessory",
-      "texSlot": 11,
+      "key": "eyebrows",
+      "texSlot": 17,
       "verts": 8,
-      "tris": 7,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 9,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.028,
+        "tipDz": 0.028,
+        "rootY": 0.38818359375,
+        "param0": 0.024,
+        "param1": 0.015,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 12,
+      "key": "acc_earring_0",
+      "texSlot": 11,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 1,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.01,
+        "tipDz": 0.025,
+        "rootY": 0.08,
+        "param0": 1.45,
+        "param1": 0.0,
+        "param2": 0.28,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 13,
+      "key": "acc_ahoge_1",
+      "texSlot": 18,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 3,
+        "springGroup": 2,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": -0.02,
+        "tipDz": -0.02,
+        "rootY": 0.1708984375,
+        "param0": 0.052,
+        "param1": -0.01,
+        "param2": 0.103515625,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 14,
+      "key": "acc_hairpin_2",
+      "texSlot": 19,
+      "verts": 9,
+      "tris": 8,
       "desc": {
         "parent": 0,
         "deformMode": 0,
@@ -368,15 +451,15 @@
     }
   ],
   "metrics": {
-    "vertices": 101,
-    "triangles": 74,
-    "activeAreaPct": 180.2,
-    "psramBytes1x": 158720,
-    "pakBytesStopwatch": 162796,
-    "pakBytesTab5": 586732,
+    "vertices": 122,
+    "triangles": 88,
+    "activeAreaPct": 171.0,
+    "psramBytes1x": 297984,
+    "pakBytesStopwatch": 302932,
+    "pakBytesTab5": 1126228,
     "lineartRgb": [
-      48,
-      24,
+      55,
+      25,
       23
     ]
   },

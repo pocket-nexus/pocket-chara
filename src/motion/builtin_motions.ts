@@ -133,7 +133,12 @@ export const headPatMotion: MotionDefinition = defineMotion({
   name: "Head Pat",
   priority: 14,
   cooldownSec: 1.5,
-  trigger: (env) => env.touch.down && env.touch.zone === "head" && env.touch.holdSec > 0.45,
+  // Require longer intentional head-pat hold (or gentle stroking on head) so brief
+  // upward gaze-following never accidentally hijacks the face into closed-eye happy!
+  trigger: (env) =>
+    env.touch.down &&
+    env.touch.zone === "head" &&
+    (env.touch.holdSec > 1.1 || (env.touch.holdSec > 0.45 && Math.abs(env.touch.vx) > 25)),
 
   *play(ctx) {
     ctx.fx.expr("happy");
@@ -153,10 +158,215 @@ export const headPatMotion: MotionDefinition = defineMotion({
   },
 });
 
+/**
+ * Exaggerated 2D cartoon shock -> blink snap -> smug playful recovery!
+ * Inspired by expressive 2D break-the-frame animation choreography:
+ *   1. Anticipation squeeze (eyes tight shut, squashed vertical bounce)
+ *   2. Explosive shock pop (stretched upward, tiny trembling pupils, wide jaw, comic FX)
+ *   3. Crisp blink transition into asymmetric smug eyebrow + playful grin
+ */
+export const comicShockMotion: MotionDefinition = defineMotion({
+  id: "comic-shock",
+  name: "Comic Shock",
+  priority: 16,
+  cooldownSec: 1.5,
+  trigger: (env) => env.touch.taps >= 3 && env.touch.zone === "face",
+
+  *play(ctx) {
+    // 1. Tight anticipation squeeze
+    ctx.fx.haptic(10, 35);
+    yield* tween(
+      ctx.rig,
+      {
+        squishX: 0.14,
+        squishY: -0.14,
+        bounceY: 0.04,
+        leftEyeOpen: 0.04,
+        rightEyeOpen: 0.04,
+        mouthOpenY: 0.02,
+        mouthForm: -0.55,
+        browLY: -0.45,
+        browRY: -0.45,
+        browAngle: 0.55,
+      },
+      { dur: 0.18, ease: ease.inBack },
+    );
+
+    // 2. Explosive shock pop! (shrunk trembling pupils + upward stretch + comic FX)
+    ctx.fx.expr("shock");
+    ctx.fx.tone(860, 0.04);
+    ctx.fx.haptic(22, 68);
+    ctx.fx.particle("star", 3);
+    yield* parallel([
+      tween(
+        ctx.rig,
+        {
+          squishX: -0.10,
+          squishY: 0.16,
+          bounceY: -0.06,
+          angleY: -0.22,
+          leftEyeOpen: 1.15,
+          rightEyeOpen: 1.15,
+          irisScale: 0.44,
+          tremor: 0.92,
+          mouthOpenY: 1.0,
+          mouthForm: -0.35,
+          browLY: 1.0,
+          browRY: 1.0,
+          browAngle: -0.32,
+          earFold: -0.35,
+          ahoge: 1.2,
+          fxSlot: 1,
+          fxOpacity: 1.0,
+          clip: 2,
+        },
+        { dur: 0.14, ease: ease.outBack },
+      ),
+    ]);
+
+    // Hold shock tremor while pupils jitter
+    yield* tween(
+      ctx.rig,
+      { squishX: 0.02, squishY: 0.04, bounceY: -0.01, tremor: 0.72 },
+      { dur: 0.65, ease: ease.outCubic },
+    );
+
+    // 3. Crisp blink snap -> asymmetric smug/playful smirk!
+    ctx.fx.expr("smug");
+    yield* tween(
+      ctx.rig,
+      {
+        leftEyeOpen: 0.04,
+        rightEyeOpen: 0.04,
+        tremor: 0,
+        irisScale: 1.04,
+        fxOpacity: 0,
+        squishX: 0.05,
+        squishY: -0.04,
+      },
+      { dur: 0.10, ease: ease.outQuad },
+    );
+    ctx.fx.haptic(10, 32);
+    ctx.fx.particle("heart", 2);
+    yield* tween(
+      ctx.rig,
+      {
+        leftEyeOpen: 0.78,
+        rightEyeOpen: 0.86,
+        angleX: 0.34,
+        angleZ: -0.24,
+        angleY: 0.06,
+        squishX: 0,
+        squishY: 0,
+        bounceY: 0,
+        mouthOpenY: 0.32,
+        mouthForm: 0.92,
+        eyeSmile: 0.42,
+        blush: 0.42,
+        browLY: 0.68,
+        browRY: -0.26,
+        browAngle: 0.38,
+        fxSlot: 0,
+        clip: 1,
+      },
+      { dur: 0.28, ease: ease.outBack },
+    );
+    yield* wait(0.65);
+
+    // 4. Smooth spring settle back to calm
+    ctx.fx.expr(null);
+    yield* spring(
+      ctx.rig,
+      {
+        angleX: 0,
+        angleY: 0,
+        angleZ: 0,
+        leftEyeOpen: 1,
+        rightEyeOpen: 1,
+        irisScale: 1,
+        mouthOpenY: 0.05,
+        mouthForm: 0.18,
+        eyeSmile: 0,
+        blush: 0,
+        browLY: 0,
+        browRY: 0,
+        browAngle: 0,
+        earFold: 0,
+        ahoge: 0,
+        clip: 0,
+      },
+      { stiffness: 150, damping: 16 },
+    );
+  },
+});
+
+/**
+ * Cheek poke: poking left or right cheek triggers a cute puffed-cheek shy blush & glance!
+ */
+export const cheekPokeMotion: MotionDefinition = defineMotion({
+  id: "cheek-poke",
+  name: "Cheek Poke",
+  priority: 13,
+  cooldownSec: 1.2,
+  trigger: (env) =>
+    env.touch.down &&
+    (env.touch.zone === "cheek_l" || env.touch.zone === "cheek_r") &&
+    env.touch.holdSec > 0.35
+      ? env.touch.zone === "cheek_l"
+        ? -1
+        : 1
+      : false,
+
+  *play(ctx) {
+    const dir = ctx.payload < 0 ? -1 : 1;
+    ctx.fx.expr("pout");
+    ctx.fx.haptic(12, 36);
+    ctx.fx.particle("heart", 2);
+    yield* tween(
+      ctx.rig,
+      {
+        pout: 0.95,
+        blush: 0.85,
+        angleX: -dir * 0.28,
+        angleZ: dir * 0.22,
+        squishX: -0.06,
+        squishY: 0.05,
+        browLY: -0.35,
+        browRY: -0.35,
+        browAngle: 0.55,
+        earFold: 0.38,
+        eyeBallX: dir * 0.65,
+      },
+      { dur: 0.24, ease: ease.outBack },
+    );
+    yield* waitUntil(() => !ctx.env.touch.down, { timeout: 1.6 });
+    ctx.fx.expr(null);
+    yield* spring(
+      ctx.rig,
+      {
+        pout: 0,
+        blush: 0.12,
+        angleX: 0,
+        angleZ: 0,
+        squishX: 0,
+        squishY: 0,
+        browLY: 0,
+        browRY: 0,
+        browAngle: 0,
+        earFold: 0,
+        eyeBallX: 0,
+      },
+      { stiffness: 155, damping: 16 },
+    );
+  },
+});
+
 export const BUILTIN_MOTIONS: readonly MotionDefinition[] = [
   glassSquishMotion,
   lowBatterySleepyMotion,
   breezeMotion,
   nodMotion,
   headPatMotion,
+  comicShockMotion,
+  cheekPokeMotion,
 ];

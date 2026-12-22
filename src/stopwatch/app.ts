@@ -18,6 +18,7 @@ import {
   getActiveLive2DCharacterIndex,
   getActiveLive2DCharacterName,
   getLive2DMoodCode,
+  getLive2DParallaxOffset,
   live2DQuickTap,
   live2DTouchEnd,
   live2DTouchMove,
@@ -38,6 +39,7 @@ import {
   hwHour,
   hwMinute,
   hwSceneBgTex,
+  hwSceneCount,
   hwSceneFgTex,
   hwSceneGen,
   hwSceneName,
@@ -60,13 +62,14 @@ import {
   createButton,
   createFrameDispatcher,
   createImage,
+  createParticlePool,
   createText,
   createView,
   rgba,
 } from "../ui/kit";
 import { uploadQrTexture } from "../ui/qr";
 
-const MOOD_NAMES = ["Normal", "Happy", "Wink", "Shy", "Surprised", "Sleepy"] as const;
+const MOOD_NAMES = ["Normal", "Happy", "Wink", "Shy", "Surprised", "Sleepy", "Smug", "Shock"] as const;
 const MOOD_ACCENTS = [
   rgba("#232B45"),
   rgba("#8B3258"),
@@ -74,6 +77,8 @@ const MOOD_ACCENTS = [
   rgba("#8F3B5E"),
   rgba("#235A85"),
   rgba("#2B4466"),
+  rgba("#6A328B"),
+  rgba("#A63A3A"),
 ] as const;
 
 const BUILTIN_SCENES = [
@@ -162,6 +167,7 @@ export function mountStopWatchApp() {
     }
   }
   bindLive2DNodes(layerNodeIds, blinkNodeId);
+  const particles = createParticlePool(stageContainer.id, STAGE_SIZE, resolveTextureHandle, 8);
 
   // Optional Foreground Scene Frame (from synced `.scene.pak` PSM_T8 overlay)
   const fgImg = createImage(root.id, -1, {
@@ -598,7 +604,14 @@ export function mountStopWatchApp() {
   }
 
   function cycleScene(): void {
-    applyScene(sceneIdx + 1);
+    const extCount = hwSceneCount();
+    if (dynamicSceneActive && extCount > 0) {
+      hwCharRequest("scene next");
+    } else if (extCount > 0 && sceneIdx + 1 >= BUILTIN_SCENES.length) {
+      hwCharRequest("scene next");
+    } else {
+      applyScene(sceneIdx + 1);
+    }
     hwVibrate(10, 32);
   }
 
@@ -759,13 +772,24 @@ export function mountStopWatchApp() {
           fgImg.setVisible(false);
         }
         refreshMenuLabels();
+      } else if (dynamicSceneActive) {
+        dynamicSceneActive = false;
+        applyScene(0);
       }
     }
   }
 
-  setLive2DDeviceMeta("stopwatch", BUILTIN_SCENES[0]!.id, { onSetScene: selectSceneById });
+  setLive2DDeviceMeta("stopwatch", BUILTIN_SCENES[0]!.id, {
+    onParticle: (kind, count) => particles.spawn(kind, count),
+    onSetScene: selectSceneById,
+  });
   refreshMenuLabels();
   syncHud();
+
+  let lastBgTx = -24;
+  let lastBgTy = -24;
+  let lastFgTx = 0;
+  let lastFgTy = 0;
 
   const onFrame = createFrameDispatcher({
     hitHandlers,
@@ -791,6 +815,26 @@ export function mountStopWatchApp() {
     onTick: (dtMs, currentButtons) => {
       setLive2DButtonState(currentButtons);
       stepLive2DEngine(dtMs);
+      particles.step(dtMs);
+
+      // Smooth quantized overscan parallax on 512x512 background (and optional foreground)
+      const px = getLive2DParallaxOffset();
+      const bgTx = Math.max(-44, Math.min(-2, Math.round(-24 + px.bgX)));
+      const bgTy = Math.max(-44, Math.min(-2, Math.round(-24 + px.bgY)));
+      if (bgTx !== lastBgTx || bgTy !== lastBgTy) {
+        lastBgTx = bgTx;
+        lastBgTy = bgTy;
+        bgImg.setTranslate(bgTx, bgTy);
+      }
+      if (dynamicSceneActive) {
+        const fgTx = Math.max(-10, Math.min(10, Math.round(px.fgX)));
+        const fgTy = Math.max(-8, Math.min(8, Math.round(px.fgY)));
+        if (fgTx !== lastFgTx || fgTy !== lastFgTy) {
+          lastFgTx = fgTx;
+          lastFgTy = fgTy;
+          fgImg.setTranslate(fgTx, fgTy);
+        }
+      }
 
       if (consumeLive2DHudDirty()) {
         moodCode = getLive2DMoodCode() | 0;

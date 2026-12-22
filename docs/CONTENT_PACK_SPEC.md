@@ -47,11 +47,11 @@ Each v2 layer entry begins with a **64-byte `LayerDesc` header**, immediately fo
 | `0` | 1 | `u8` | `layerId` | Draw slot index (`0..15`) |
 | `1` | 1 | `u8` | `texSlot` | Primary texture slot (`0..23`, or `255` empty) |
 | `2` | 1 | `u8` | `parent` | `0 = HEAD_CAGE`, `1 = BODY`, `2 = STAGE` |
-| `3` | 1 | `u8` | `deformMode` | `0=RIGID`, `1=BODY_TORSO`, `2=PENDULUM_CHAIN`, `3=BEND_TIP`, `4=EYE_SCLERA`, `5=EYE_IRIS`, `6=EYE_LASH`, `7=MOUTH`, `8=CHEEK_PUFF` |
-| `4` | 1 | `u8` | `springGroup` | `PENDULUM_CHAIN`: `0=back,1=left,2=right,3=bangs`; `BEND_TIP`: `0=earL,1=earR,2=ahoge`; `EYE_*`: `0=both(gx<0.5),1=leftOnly,2=rightOnly` |
-| `5` | 1 | `u8` | `opacityParam` | `0 = opaque(1.0)`, `1 = blush (<0.12 hides)`, `2 = hideWhenEyesClosed` |
+| `3` | 1 | `u8` | `deformMode` | `0=RIGID`, `1=BODY_TORSO`, `2=PENDULUM_CHAIN`, `3=BEND_TIP`, `4=EYE_SCLERA`, `5=EYE_IRIS`, `6=EYE_LASH`, `7=MOUTH`, `8=CHEEK_PUFF`, `9=EYEBROW`, `10=FX_OVERLAY`, `11=FLIPBOOK` |
+| `4` | 1 | `u8` | `springGroup` | `PENDULUM_CHAIN`: `0=back,1=left,2=right,3=bangs`; `BEND_TIP`: `0=earL,1=earR,2=ahoge`; `EYE_*/EYEBROW`: `0=both(gx<0.5),1=leftOnly,2=rightOnly`; `FLIPBOOK`: flags (`bit0=pingpong, bit1=playOnce`) |
+| `5` | 1 | `u8` | `opacityParam` | `0 = opaque(1.0)`, `1 = blush (<0.12 hides)`, `2 = hideWhenEyesClosed`, `3 = comicFx (fxSlot/fxOpacity)` |
 | `6` | 2 | `u16` | `flags` | Bit 0 (`0x01`) = `STEP_THROTTLE_HALF_PX`; Bit 1 (`0x02`) = `WINK_OVERLAY_SOURCE` |
-| `8` | 4 | `u8[4]` | `altTex` | Alternate texture slots (`255` = none): `EYE_LASH` `[happy, blink]`; `MOUTH` `[happy, surprised, shy]` |
+| `8` | 4 | `u8[4]` | `altTex` | Alternate texture slots (`255` = none): `EYE_LASH` `[happy, blink, shock, smug]`; `MOUTH` `[happy, surprised, shy, playful]`; `FX_OVERLAY` `[fx1, fx2, fx3, fx4]`; `FLIPBOOK` `[clip1, clip2, clip3, clip4]` |
 | `12` | 2 | `u16` | `vertexCount` | Vertex count `vc` |
 | `14` | 2 | `u16` | `indexCount` | Index count `ic` |
 | `16` | 2 | `u16` | `fullIndexCount` | Optional un-hollowed index count `fullIc` |
@@ -59,11 +59,11 @@ Each v2 layer entry begins with a **64-byte `LayerDesc` header**, immediately fo
 | `20` | 16 | `f32[4]` | `box` | Normalized stage bbox `[x0, y0, x1, y1]` |
 | `36` | 4 | `f32` | `crownDz` | 3D depth at `gy = 0` (top/root) |
 | `40` | 4 | `f32` | `tipDz` | 3D depth at `gy = 1` (bottom/tip) |
-| `44` | 4 | `f32` | `rootY` | Weld/seam/pivot Y (`PENDULUM_CHAIN` root `gy`, `BEND_TIP` stage `seamY`, `BODY_TORSO` `pivotY`, `EYE/MOUTH` `centerY`) |
-| `48` | 4 | `f32` | `param0` | Mode param 0 (`PENDULUM`: `swayScale`; `BEND_TIP`: `dirX`; `EYE`: `spanX`; `MOUTH`: `cornerLift`; `CHEEK_PUFF`: `yLo`) |
-| `52` | 4 | `f32` | `param1` | Mode param 1 (`PENDULUM`: `foreshortenDir -1/0/+1`; `BEND_TIP`: `dirY`; `EYE`: `spanY`; `CHEEK_PUFF`: `yHi`) |
-| `56` | 4 | `f32` | `param2` | Mode param 2 (`PENDULUM`: `refLen`, negative enables spread; `BEND_TIP`: `tipSpan`; `RIGID`: `>0` bangsCoupling / `<0` bounceCoupling) |
-| `60` | 4 | `f32` | `param3` | Reserved (`0.0`) |
+| `44` | 4 | `f32` | `rootY` | Weld/seam/pivot Y (`PENDULUM_CHAIN` root `gy`, `BEND_TIP` stage `seamY`, `BODY_TORSO` `pivotY`, `EYE/MOUTH/EYEBROW` `centerY`) |
+| `48` | 4 | `f32` | `param0` | Mode param 0 (`PENDULUM`: `swayScale`; `BEND_TIP`: `dirX`; `EYE`: `spanX`; `MOUTH`: `cornerLift`; `CHEEK_PUFF`: `yLo`; `EYEBROW`: `liftScale`; `FLIPBOOK`: `cols`) |
+| `52` | 4 | `f32` | `param1` | Mode param 1 (`PENDULUM`: `foreshortenDir -1/0/+1`; `BEND_TIP`: `dirY`; `EYE`: `spanY`; `CHEEK_PUFF`: `yHi`; `EYEBROW`: `angleScale`; `FLIPBOOK`: `rows`) |
+| `56` | 4 | `f32` | `param2` | Mode param 2 (`PENDULUM`: `refLen`, negative enables spread; `BEND_TIP`: `tipSpan`; `RIGID`: `>0` bangsCoupling / `<0` bounceCoupling; `CHEEK_PUFF`: `restYaw`; `FLIPBOOK`: `frameCount`) |
+| `60` | 4 | `f32` | `param3` | Mode param 3 (`CHEEK_PUFF`: `restRoll` rad; `FLIPBOOK`: `fps`; `0.0` default) |
 
 ### Texture Table (`texCount` entries, 4-byte aligned — shared with v1)
 - `u8 texSlot (0..23)`, `u8 psm (2=PSM_4444, 3=PSM_8888, 5=PSM_T8)`, `u16 width`, `u16 height`, `u16 flags`, `u32 byteLength`, `u32 reserved`, `u8[byteLength] rawPixels`.

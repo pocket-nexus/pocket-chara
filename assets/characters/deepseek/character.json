@@ -1,0 +1,416 @@
+{
+  "id": "deepseek",
+  "name": "DeepSeek",
+  "pakVersion": 2,
+  "layerCount": 13,
+  "rig": {
+    "headCx": 0.525,
+    "headCy": 0.365,
+    "headRx": 0.175,
+    "headRy": 0.185,
+    "neckY": 0.56,
+    "bodyPivotY": 1.0,
+    "restYaw": -0.04,
+    "restRoll": -0.03,
+    "eyeCenterY": 0.404,
+    "irisCenterY": 0.403,
+    "mouthCenterY": 0.495,
+    "accStyle": "hat_rigid",
+    "accDz": 0.02,
+    "accSplitL": 0.37,
+    "accSplitR": 0.66,
+    "eyeSpanX": 0.8682,
+    "eyeSpanY": 0.35,
+    "hairBackSway": 1.0,
+    "hairSideSway": 1.0,
+    "bangsSway": 1.0,
+    "eyeBox": [
+      0.38,
+      0.352,
+      0.65,
+      0.442
+    ],
+    "mouthBox": [
+      0.475,
+      0.468,
+      0.575,
+      0.522
+    ],
+    "blushBox": [
+      0.405,
+      0.432,
+      0.63,
+      0.478
+    ]
+  },
+  "layers": [
+    {
+      "id": 0,
+      "key": "hairBack",
+      "texSlot": 0,
+      "verts": 18,
+      "tris": 20,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 1,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": -0.38,
+        "rootY": 0.14,
+        "param0": 1.0,
+        "param1": 0.0,
+        "param2": -0.88,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 1,
+      "key": "body",
+      "texSlot": 1,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 1,
+        "deformMode": 1,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 1,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 1.0,
+        "param0": 0.0,
+        "param1": 0.0,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 2,
+      "key": "headBase",
+      "texSlot": 2,
+      "verts": 9,
+      "tris": 8,
+      "desc": {
+        "parent": 0,
+        "deformMode": 8,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 0.0,
+        "param0": 0.41400000000000003,
+        "param1": 0.595,
+        "param2": -0.04,
+        "param3": -0.03
+      }
+    },
+    {
+      "id": 3,
+      "key": "blush",
+      "texSlot": 3,
+      "verts": 8,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 0,
+        "springGroup": 0,
+        "opacityParam": 1,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 0.0,
+        "param0": 0.0,
+        "param1": 0.0,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 4,
+      "key": "eyeSclera",
+      "texSlot": 4,
+      "verts": 8,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 4,
+        "springGroup": 0,
+        "opacityParam": 2,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 0.404,
+        "param0": 0.8682,
+        "param1": 0.35,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "key": "eyeIris",
+      "texSlot": 5,
+      "verts": 8,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 5,
+        "springGroup": 0,
+        "opacityParam": 2,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.0,
+        "rootY": 0.403,
+        "param0": 0.8682,
+        "param1": 0.35,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 6,
+      "key": "eyeLash",
+      "texSlot": 6,
+      "verts": 12,
+      "tris": 8,
+      "desc": {
+        "parent": 0,
+        "deformMode": 6,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 2,
+        "altTex": [
+          12,
+          13,
+          18,
+          19
+        ],
+        "crownDz": 0.015,
+        "tipDz": 0.015,
+        "rootY": 0.404,
+        "param0": 0.8682,
+        "param1": 0.35,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "key": "mouth",
+      "texSlot": 7,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 7,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          14,
+          15,
+          16,
+          20
+        ],
+        "crownDz": 0.025,
+        "tipDz": 0.025,
+        "rootY": 0.495,
+        "param0": 0.013,
+        "param1": 0.0,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "key": "hairLeft",
+      "texSlot": 8,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 1,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.035,
+        "rootY": 0.14,
+        "param0": 1.0,
+        "param1": -1.0,
+        "param2": 0.6,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 9,
+      "key": "hairRight",
+      "texSlot": 9,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 2,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.035,
+        "rootY": 0.14,
+        "param0": 1.0,
+        "param1": 1.0,
+        "param2": 0.6,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 10,
+      "key": "hairFront",
+      "texSlot": 10,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 2,
+        "springGroup": 3,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.0,
+        "tipDz": 0.075,
+        "rootY": 0.14,
+        "param0": 1.0,
+        "param1": 0.0,
+        "param2": 0.46,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 11,
+      "key": "eyebrows",
+      "texSlot": 17,
+      "verts": 8,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 9,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.028,
+        "tipDz": 0.028,
+        "rootY": 0.341796875,
+        "param0": 0.024,
+        "param1": 0.014,
+        "param2": 0.0,
+        "param3": 0.0
+      }
+    },
+    {
+      "id": 12,
+      "key": "accessory",
+      "texSlot": 11,
+      "verts": 6,
+      "tris": 4,
+      "desc": {
+        "parent": 0,
+        "deformMode": 0,
+        "springGroup": 0,
+        "opacityParam": 0,
+        "flags": 0,
+        "altTex": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "crownDz": 0.02,
+        "tipDz": 0.02,
+        "rootY": 0.0,
+        "param0": 0.0,
+        "param1": 0.0,
+        "param2": -0.032,
+        "param3": 0.0
+      }
+    }
+  ],
+  "metrics": {
+    "vertices": 107,
+    "triangles": 76,
+    "activeAreaPct": 179.3,
+    "psramBytes1x": 318464,
+    "pakBytesStopwatch": 322820,
+    "pakBytesTab5": 1213700,
+    "lineartRgb": [
+      47,
+      22,
+      39
+    ]
+  },
+  "paks": {
+    "stopwatch": "assets/characters/deepseek/deepseek-stopwatch.l2d.pak",
+    "tab5": "assets/characters/deepseek/deepseek-tab5.l2d.pak"
+  }
+}

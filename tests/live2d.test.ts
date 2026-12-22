@@ -17,6 +17,7 @@ import {
 import {
   cycleLive2DMoodCode,
   getLive2DDeviceEnv,
+  getLive2DParallaxOffset,
   getLive2DStateSnapshot,
   live2DTouchEnd,
   live2DTouchMove,
@@ -34,8 +35,13 @@ import {
 } from "../src/live2d/engine.plain";
 import {
   ACC_STYLE_NONE,
+  DEFORM_EYEBROW,
+  DEFORM_FLIPBOOK,
+  DEFORM_FX_OVERLAY,
   L2D_LAYER_COUNT,
   L2D_TEX_SLOT_COUNT,
+  OPACITY_FX,
+  PARENT_STAGE,
   createEmptyMeshLayer,
   decodePakTextureToRgba,
   parseL2dPak,
@@ -56,7 +62,7 @@ interface MockNode {
 
 interface MockUiHost {
   nodes: Map<number, MockNode>;
-  meshCalls: Map<number, { tex: number; byteLen: number }>;
+  meshCalls: Map<number, { tex: number; byteLen: number; bytes: Uint8Array; vcount: number }>;
   cageCalls: Map<
     number,
     {
@@ -93,7 +99,7 @@ function installMockPocketUi(opts?: {
     image: -1,
   });
 
-  const meshCalls = new Map<number, { tex: number; byteLen: number }>();
+  const meshCalls = new Map<number, { tex: number; byteLen: number; bytes: Uint8Array; vcount: number }>();
   const cageCalls = new Map<
     number,
     {
@@ -177,7 +183,11 @@ function installMockPocketUi(opts?: {
     setMesh(id: number, tex: number, data: Uint8Array | ArrayBuffer) {
       const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
       if (bytes.byteLength === 0) meshCalls.delete(id);
-      else meshCalls.set(id, { tex, byteLen: bytes.byteLength });
+      else {
+        const copy = new Uint8Array(bytes);
+        const vcount = copy.byteLength >= 8 ? new DataView(copy.buffer).getUint16(0, true) : 0;
+        meshCalls.set(id, { tex, byteLen: copy.byteLength, bytes: copy, vcount });
+      }
     },
   };
 
@@ -621,7 +631,19 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
     };
 
     stepLive2DEngine(16.67);
-    // Touch-hold prevents fall
+    // Default (shakeFallEnabled=false): hands-free shake wobbles without tumbling off screen
+    for (let i = 0; i < 10; i++) {
+      hw.accelX = i % 2 === 0 ? 1.9 : -1.9;
+      hw.gyroY = i % 2 === 0 ? 320 : -320;
+      stepLive2DEngine(25);
+    }
+    expect(getLive2DStateSnapshot().gimmick).toBe("none");
+
+    // Opt-in shakeFallEnabled=true: touch-hold prevents fall, hands-free triggers fall
+    setLive2DOptions({ shakeFallEnabled: true });
+    hw.accelX = 0;
+    hw.gyroY = 0;
+    for (let i = 0; i < 30; i++) stepLive2DEngine(30);
     live2DTouchStart(188, 188);
     for (let i = 0; i < 8; i++) {
       hw.accelX = i % 2 === 0 ? 1.8 : -1.8;
@@ -764,7 +786,11 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
       expect((parsed.pack.meshes[0]!.desc.flags & LAYER_FLAG_STEP_THROTTLE) !== 0).toBe(true);
       expect(parsed.pack.meshes[1]!.desc.deformMode).toBe(DEFORM_BODY_TORSO);
 
-      const acc = parsed.pack.meshes[11]!;
+      const acc =
+        slug === "pocketjs"
+          ? parsed.pack.meshes.find((m) => m.desc.deformMode === DEFORM_RIGID && m.desc.crownDz > 0.04)!
+          : parsed.pack.meshes[11]!;
+      expect(acc).toBeDefined();
       if (slug === "mika") {
         expect(acc.desc.deformMode).toBe(DEFORM_BEND_TIP);
         expect(acc.desc.crownDz).toBeLessThan(0);
@@ -774,11 +800,25 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
         expect(acc.vertexCount).toBeGreaterThanOrEqual(4);
         expect(acc.vertexCount).toBeLessThanOrEqual(9);
       }
-      // PocketJS tall hairpin+ribbon (246x355) receives portrait 64x128 @1x (128x256 @2x) adaptive texture!
+      // Re-created expressive PocketJS carries non-passport restYaw/restRoll, independent eyebrows,
+      // pendulum earring, bend_tip ahoge, welded cartridge hairpin, and shock/smug/playful expression alts!
       if (slug === "pocketjs") {
-        const accTex = parsed.textures.find((t) => t.texSlot === acc.texSlot)!;
-        expect(accTex).toBeDefined();
-        expect(accTex.height).toBeGreaterThan(accTex.width);
+        expect(parsed.pack.meshes.length).toBe(15);
+        const headLayer = parsed.pack.meshes[2]!;
+        expect(Math.abs(headLayer.desc.param2)).toBeGreaterThan(0.05); // non-passport 3/4 restYaw
+        expect(Math.abs(headLayer.desc.param3)).toBeGreaterThan(0.02); // playful restRoll
+        expect(parsed.pack.meshes.some((m) => m.desc.deformMode === DEFORM_EYEBROW)).toBe(true);
+        expect(parsed.pack.meshes.some((m) => m.desc.deformMode === DEFORM_BEND_TIP)).toBe(true);
+        // eyeLash carries shock (altTex[2]) + smug (altTex[3]); mouth carries playful (altTex[3])
+        expect(parsed.pack.meshes[6]!.desc.altTex[2]).toBeLessThan(24);
+        expect(parsed.pack.meshes[6]!.desc.altTex[3]).toBeLessThan(24);
+        expect(parsed.pack.meshes[7]!.desc.altTex[3]).toBeLessThan(24);
+        const earringLayer = parsed.pack.meshes.find(
+          (m, idx) => idx >= 11 && m.desc.deformMode === DEFORM_PENDULUM_CHAIN,
+        )!;
+        expect(earringLayer).toBeDefined();
+        const earringTex = parsed.textures.find((t) => t.texSlot === earringLayer.texSlot)!;
+        expect(earringTex.height).toBeGreaterThan(earringTex.width);
       }
 
       // Verify single connected welded accessory component (zero split seams)
@@ -806,10 +846,10 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
     }
 
     // Verify v2 multi-accessory (14 layers: earL + ahoge + earR + rigid hairpin) via C bridge & OP.setMeshCage!
-    const pjsBytes = new Uint8Array(
-      readFileSync(resolve(root, "assets/characters/pocketjs/pocketjs-stopwatch.l2d.pak")),
+    const soraBytes = new Uint8Array(
+      readFileSync(resolve(root, "assets/characters/sora/sora-stopwatch.l2d.pak")),
     );
-    const pjs = parseL2dPak(pjsBytes).pack;
+    const pjs = parseL2dPak(soraBytes).pack;
     const baseAcc = pjs.meshes[11]!;
     const extraLayers = [
       ...pjs.meshes,
@@ -921,5 +961,191 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
       }
     }
     expect(checkedJsMeshes).toBeGreaterThanOrEqual(2);
+  });
+
+  test("comic-shock motion drives exprOverride, squish/tremor/irisScale/eyebrows, particles, and bg parallax", () => {
+    const host = installMockPocketUi({ enableCage: true });
+    const app = mountStopWatchApp();
+    // Load the new expressive 15-layer PocketJS pack
+    const { resolve } = require("node:path");
+    const root = resolve(import.meta.dir, "..");
+    const pak = parseL2dPak(
+      new Uint8Array(readFileSync(resolve(root, "assets/characters/pocketjs/pocketjs-stopwatch.l2d.pak"))),
+    );
+    const texHandles = Array.from({ length: 24 }, (_, i) => 600 + i);
+    loadLive2DCharacterPack(pak.pack, texHandles);
+    host.tick(app.frame, 2);
+
+    expect(getLive2DStateSnapshot().characterId).toBe("pocketjs");
+    expect(getLive2DStateSnapshot().restYaw).toBeLessThan(-0.1);
+    expect(getLive2DStateSnapshot().restRoll).toBeGreaterThan(0.02);
+
+    // Trigger @rotejin-style comic-shock combo motion
+    expect(triggerLive2DMotionById("comic-shock")).toBe(true);
+    let sawShockExpr = false;
+    let sawTinyPupil = false;
+    let sawTremor = false;
+    let sawSmugAsymBrow = false;
+    for (let i = 0; i < 180; i++) {
+      host.tick(app.frame, 1);
+      const s = getLive2DStateSnapshot();
+      if (s.effectiveMood === "shock") sawShockExpr = true;
+      if (s.irisScale < 0.65) sawTinyPupil = true;
+      if (s.tremor > 0.5) sawTremor = true;
+      if (s.effectiveMood === "smug" && s.browLY > 0.3 && s.browRY < 0) {
+        sawSmugAsymBrow = true;
+      }
+    }
+    expect(sawShockExpr).toBe(true);
+    expect(sawTinyPupil).toBe(true);
+    expect(sawTremor).toBe(true);
+    expect(sawSmugAsymBrow).toBe(true);
+    expect(getLive2DStateSnapshot().activeMotionId).toBe(null);
+
+    // Verify background overscan parallax responds to head angle
+    live2DTouchStart(360, 120);
+    for (let i = 0; i < 20; i++) {
+      live2DTouchMove(360, 120);
+      host.tick(app.frame, 1);
+    }
+    const px = getLive2DParallaxOffset();
+    expect(Math.abs(px.bgX)).toBeGreaterThan(2.0);
+    live2DTouchEnd();
+  });
+
+  test("Living Idle Director produces autonomous eye saccades & micro-acting when hands-free", () => {
+    installMockPocketUi({ enableCage: false });
+    mountStopWatchApp();
+    setLive2DOptions({ imuEnabled: false, autoGaze: true });
+
+    let maxAbsEyeX = 0;
+    let maxAbsAngleZ = 0;
+    let maxBrowL = 0;
+    // Simulate ~6 seconds of hands-free idle
+    for (let i = 0; i < 360; i++) {
+      stepLive2DEngine(16.67);
+      const s = getLive2DStateSnapshot();
+      maxAbsEyeX = Math.max(maxAbsEyeX, Math.abs(s.eyeBallX));
+      maxAbsAngleZ = Math.max(maxAbsAngleZ, Math.abs(s.angleZ));
+      maxBrowL = Math.max(maxBrowL, Math.abs(s.browLY));
+    }
+    expect(maxAbsEyeX).toBeGreaterThan(0.25);
+    expect(maxAbsAngleZ).toBeGreaterThan(0.12);
+    expect(maxBrowL).toBeGreaterThan(0.15);
+  });
+
+  test("DEFORM_FLIPBOOK & DEFORM_FX_OVERLAY work natively inside .l2d.pak v2 and respond to .mot.pak clips", () => {
+    const host = installMockPocketUi({ enableCage: true });
+    const app = mountStopWatchApp();
+    const { resolve } = require("node:path");
+    const root = resolve(import.meta.dir, "..");
+    const base = parseL2dPak(
+      new Uint8Array(readFileSync(resolve(root, "assets/characters/sora/sora-stopwatch.l2d.pak"))),
+    ).pack;
+
+    const flipbookPack = {
+      ...base,
+      id: "pixel_dancer",
+      name: "Pixel Dancer",
+      meshes: [
+        {
+          key: "flipbook_main",
+          texture: "clip_idle.png",
+          texSlot: 0,
+          box: [0.1, 0.05, 0.9, 1.0] as readonly [number, number, number, number],
+          vertexCount: 4,
+          indexCount: 6,
+          restVerts: [
+            0.1, 0.05, 0, 0, 0, 0,
+            0.9, 0.05, 1, 0, 1, 0,
+            0.9, 1.0, 1, 1, 1, 1,
+            0.1, 1.0, 0, 1, 0, 1,
+          ],
+          indices: [0, 1, 2, 0, 2, 3],
+          desc: {
+            layerId: 0,
+            texSlot: 0,
+            parent: PARENT_STAGE,
+            deformMode: DEFORM_FLIPBOOK,
+            springGroup: 0,
+            opacityParam: 0,
+            flags: 0,
+            altTex: [1, 2, 255, 255] as readonly [number, number, number, number],
+            crownDz: 0,
+            tipDz: 0,
+            rootY: 1.0,
+            param0: 4, // 4 cols
+            param1: 4, // 4 rows
+            param2: 16, // 16 frames
+            param3: 10, // 10 fps
+          },
+        },
+        {
+          key: "fx_comic",
+          texture: "fx_shock.png",
+          texSlot: 3,
+          box: [0.6, 0.1, 0.9, 0.4] as readonly [number, number, number, number],
+          vertexCount: 4,
+          indexCount: 6,
+          restVerts: [
+            0.6, 0.1, 0, 0, 0, 0,
+            0.9, 0.1, 1, 0, 1, 0,
+            0.9, 0.4, 1, 1, 1, 1,
+            0.6, 0.4, 0, 1, 0, 1,
+          ],
+          indices: [0, 1, 2, 0, 2, 3],
+          desc: {
+            layerId: 1,
+            texSlot: 3,
+            parent: 0,
+            deformMode: DEFORM_FX_OVERLAY,
+            springGroup: 0,
+            opacityParam: OPACITY_FX,
+            flags: 0,
+            altTex: [3, 4, 255, 255] as readonly [number, number, number, number],
+            crownDz: 0.05,
+            tipDz: 0.05,
+            rootY: 0,
+            param0: 0,
+            param1: 0,
+            param2: 0,
+            param3: 0,
+          },
+        },
+      ],
+    };
+
+    loadLive2DCharacterPack(flipbookPack, [700, 701, 702, 703, 704]);
+    host.meshCalls.clear();
+    host.tick(app.frame, 1);
+    const firstCalls = [...host.meshCalls.values()].filter((c) => c.tex === 700 && c.byteLen > 8);
+    expect(firstCalls.length).toBe(1);
+    const dv0 = new DataView(firstCalls[0]!.bytes.buffer, firstCalls[0]!.bytes.byteOffset);
+    const u0Frame0 = dv0.getFloat32(8 + 8, true);
+
+    // Advance 12 frames (~200ms @ 60Hz -> frame 2 in 10fps flipbook!)
+    host.tick(app.frame, 12);
+    const laterCalls = [...host.meshCalls.values()].filter((c) => c.tex === 700 && c.byteLen > 8);
+    const dvLater = new DataView(laterCalls[0]!.bytes.buffer, laterCalls[0]!.bytes.byteOffset);
+    const u0Later = dvLater.getFloat32(8 + 8, true);
+    expect(u0Later).toBeGreaterThan(u0Frame0 + 0.2);
+
+    // Switch clip via a registered motion
+    registerLive2DMotion(
+      defineMotion({
+        id: "test-flip-clip",
+        name: "Test Clip",
+        *play(ctx) {
+          ctx.rig.clip = 1;
+          ctx.rig.fxSlot = 1;
+          ctx.rig.fxOpacity = 1;
+          yield* wait(0.3);
+        },
+      }),
+    );
+    expect(triggerLive2DMotionById("test-flip-clip")).toBe(true);
+    host.meshCalls.clear();
+    host.tick(app.frame, 2);
+    expect([...host.meshCalls.values()].some((c) => c.tex === 701 && c.byteLen > 8)).toBe(true);
   });
 });

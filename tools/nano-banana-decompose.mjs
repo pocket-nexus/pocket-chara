@@ -50,8 +50,30 @@ function mimeForPath(filePath) {
   return "image/png";
 }
 
-function buildLayerPrompts(chromaDesc) {
-  return [
+const ARCHETYPE_PROMPTS = {
+  three_quarter_charm:
+    "Dynamic, charismatic Live2D-ready anime character bust-up portrait (NOT a stiff symmetrical passport photo!). " +
+    "Gentle 3/4 turned shoulders (15-20 degrees) with a playful slight head tilt (5-8 degrees), lively eye contact looking directly toward the viewer, " +
+    "rich asymmetrical silhouette with layered hair strands, expressive dangling accessories/earrings/hairpin, crisp high-contrast cel shading and bright anime catchlights, " +
+    "centered in a 1:1 square frame with clean top/left/right margins while shoulders/torso extend cleanly flush to the bottom edge.",
+  window_peek:
+    "Interactive 'window peek' Live2D-ready anime character portrait (NOT a stiff symmetrical passport photo!). " +
+    "Slightly leaning forward toward the camera with playful curiosity and expressive eye contact, slightly angled shoulders and dynamic hair volume, " +
+    "hands or collar resting naturally near the bottom edge of the 1:1 frame so the character feels like she is leaning out of a circular display window to look at you, " +
+    "clean margins around head and hair, bottom torso flush to the bottom edge.",
+  chibi_fullbody:
+    "Adorable, super-expressive chibi 2.5-head-tall full-body anime character portrait for Live2D, lively slight 3/4 stance with asymmetrical hair/accessories and cute big expressive eyes, " +
+    "entire character centered inside a 1:1 square frame with clean margins on all sides.",
+  front_classic:
+    "Live2D-ready anime character bust-up portrait, front-facing neutral pose, centered in 1:1 square frame with clean top/left/right margins and shoulders flush to the bottom edge.",
+};
+
+function buildLayerPrompts(chromaDesc, expressive = false) {
+  const headBasePrompt = expressive
+    ? `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the clean head silhouette, anime ears, bare forehead, smooth skin face, and subtle nose on a ${chromaDesc} background. Completely remove the front hair bangs, side hair locks, back hair, headwear/glasses/accessories, body, eyes, EYEBROWS, and mouth (cleanly inpainting smooth uniform skin where eyes, eyebrows, mouth, and bangs sat) at the exact same pixel position and scale.`
+    : `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the clean head silhouette, anime ears, bare forehead, smooth skin face, subtle eyebrows, and nose on a ${chromaDesc} background. Completely remove the front hair bangs, side hair locks, back hair, headwear/glasses/accessories, body, eyes, and mouth (cleanly inpainting smooth uniform skin where eyes, mouth, and bangs sat) at the exact same pixel position and scale.`;
+
+  const layers = [
     {
       id: "hair_back",
       optional: true,
@@ -62,19 +84,18 @@ function buildLayerPrompts(chromaDesc) {
       id: "body",
       optional: false,
       prompt:
-        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the neck, shoulders, collar, ribbon/tie, and upper torso clothing on a ${chromaDesc} background. Completely remove the head, face, hair, and accessories, and smoothly inpaint the top of the neck at the exact same pixel position and scale.`,
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the neck, shoulders, collar, clothing, ribbon/tie, and any foreground hands/arms/props resting on the torso on a ${chromaDesc} background. Completely remove the head, face, hair, and head accessories, and smoothly inpaint the top of the neck at the exact same pixel position and scale.`,
     },
     {
       id: "head_base",
       optional: false,
-      prompt:
-        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the clean head silhouette, anime ears, bare forehead, smooth skin face, subtle eyebrows, and nose on a ${chromaDesc} background. Completely remove the front hair bangs, side hair locks, back hair, headwear/glasses/accessories, body, eyes, and mouth (cleanly inpainting smooth uniform skin where eyes, mouth, and bangs sat) at the exact same pixel position and scale.`,
+      prompt: headBasePrompt,
     },
     {
       id: "hair_front",
       optional: false,
       prompt:
-        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the front forehead bangs/fringe hair strands on a ${chromaDesc} background. Remove everything else (face, eyes, body, back hair, side locks, accessories) at the exact same pixel position and scale.`,
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the front forehead bangs/fringe hair strands on a ${chromaDesc} background. Remove everything else (face, eyes, eyebrows, body, back hair, side locks, accessories) at the exact same pixel position and scale.`,
     },
     {
       id: "hair_sides",
@@ -86,7 +107,7 @@ function buildLayerPrompts(chromaDesc) {
       id: "accessory",
       optional: true,
       prompt:
-        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the headwear, hair accessories, glasses, animal ears, or top ahoge strand on a ${chromaDesc} background. Remove everything else (face, body, hair) at the exact same pixel position and scale.`,
+        `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the headwear, hairpins, glasses, earrings, animal ears, ribbons, or top ahoge strand on a ${chromaDesc} background. Remove everything else (face, body, hair) at the exact same pixel position and scale.`,
     },
     {
       id: "eyes_no_iris",
@@ -107,6 +128,30 @@ function buildLayerPrompts(chromaDesc) {
         `Live2D expression sheet variant. From this exact anime character portrait, keep the head, hair, body, pose, framing, and ${chromaDesc} background 100% pixel-identical, and ONLY change the eyes to cheerful curved closed smiling eyes (^_^) and the mouth to a bright happy open smile at the exact same pixel position.`,
     },
   ];
+
+  if (expressive) {
+    layers.push(
+      {
+        id: "eyebrows",
+        optional: true,
+        prompt:
+          `Layer decomposition for Live2D rigging. From this exact anime character portrait, output ONLY the left and right eyebrows on a ${chromaDesc} background at the exact same pixel position and scale. Completely remove the hair, bangs, face, skin, eyes, mouth, body, and accessories so only the two crisp eyebrow strokes remain.`,
+      },
+      {
+        id: "expr_shock",
+        optional: true,
+        prompt:
+          `Live2D exaggerated 2D anime expression variant. From this exact anime character portrait, keep the head, hair, body, accessories, pose, framing, and ${chromaDesc} background 100% pixel-identical at the exact same position and scale, and ONLY change the eyes to comedic shocked anime wide-open eyes (crisp wide white sclera rings with dramatic outlines) and the mouth to a big expressive comical shocked open mouth (with cute little fang/tongue) at the exact same face position.`,
+      },
+      {
+        id: "expr_smug",
+        optional: true,
+        prompt:
+          `Live2D expressive anime variant. From this exact anime character portrait, keep the head, hair, body, accessories, pose, framing, and ${chromaDesc} background 100% pixel-identical at the exact same position and scale, and ONLY change the eyes to cheeky half-lidded confident smug anime eyes and the mouth to a playful mischievous cat-like grin / tiny cheeky blep tongue smile at the exact same face position.`,
+      },
+    );
+  }
+  return layers;
 }
 
 function parseArgs(argv) {
@@ -114,6 +159,9 @@ function parseArgs(argv) {
     name: "mika",
     prompt:
       "Cheerful original anime girl companion, pearl-silver hair with lavender shadows, sapphire-violet eyes, midnight-navy and white cyber-sailor collar with coral-pink ribbon tie, cat-ear headband",
+    archetype: "three_quarter_charm",
+    spec: null,
+    expressive: true,
     master: null,
     normalizeMaster: false,
     masterOnly: false,
@@ -131,6 +179,10 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === "--name") opts.name = argv[++i];
     else if (a === "--prompt") opts.prompt = argv[++i];
+    else if (a === "--archetype") opts.archetype = argv[++i];
+    else if (a === "--spec") opts.spec = argv[++i];
+    else if (a === "--no-expressive") opts.expressive = false;
+    else if (a === "--expressive") opts.expressive = true;
     else if (a === "--master") opts.master = argv[++i];
     else if (a === "--normalize-master") opts.normalizeMaster = true;
     else if (a === "--master-only") opts.masterOnly = true;
@@ -143,6 +195,14 @@ function parseArgs(argv) {
     else if (a === "--model") opts.model = argv[++i];
     else if (a === "--vision-model") opts.visionModel = argv[++i];
     else if (a === "--out") opts.outDir = argv[++i];
+  }
+  if (opts.spec && existsSync(opts.spec)) {
+    const specJson = JSON.parse(readFileSync(opts.spec, "utf8"));
+    if (specJson.name) opts.name = specJson.name;
+    if (specJson.prompt) opts.prompt = specJson.prompt;
+    if (specJson.archetype) opts.archetype = specJson.archetype;
+    if (specJson.chroma) opts.chroma = specJson.chroma;
+    if (typeof specJson.expressive === "boolean") opts.expressive = specJson.expressive;
   }
   opts.name = opts.name.trim().toLowerCase();
   if (!opts.outDir) {
@@ -196,13 +256,16 @@ async function callNanoBananaImage({ apiKey, model, textPrompt, inputImagePath }
 async function detectRigWithVision({ apiKey, model, masterPath }) {
   const b64 = readFileSync(masterPath).toString("base64");
   const prompt =
-    "Analyze this front-facing 1:1 anime bust portrait for Live2D rigging. " +
+    "Analyze this 1:1 anime portrait for Live2D rigging (may be front-facing, 3/4-angled, head-tilted, or chibi). " +
     "Return ONLY valid JSON with normalized [0..1] coordinates: " +
     '{"headCx":0.5,"headCy":0.46,"headRx":0.22,"headRy":0.25,"neckY":0.70,' +
+    '"restYaw":0.0,"restRoll":0.0,' +
     '"eyeBox":[x0,y0,x1,y1],"mouthBox":[x0,y0,x1,y1],"blushBox":[x0,y0,x1,y1],' +
     '"accStyle":"none|cat_ears_ahoge|ears_only|hat_rigid|glasses|hairpin",' +
     '"accDz":-0.04..0.09,' +
     '"hairBackSway":0.0..1.2,"hairSideSway":0.0..1.2,"bangsSway":0.5..1.2}. ' +
+    "restYaw is the portrait's base head yaw (-0.4 facing left, 0 front, +0.4 facing right). " +
+    "restRoll is the portrait's base head tilt in radians (-0.25..+0.25). " +
     "accDz is depth relief relative to head center: +0.085 for hairpins on front bangs, +0.055 for glasses, +0.02 for hats, -0.04 for top/back cat ears. " +
     "eyeBox must tightly wrap both open eyes horizontally and vertically with slight margin. " +
     "mouthBox must tightly wrap the mouth. blushBox sits under the eyes across both cheeks.";
@@ -268,12 +331,12 @@ async function main() {
   const masterOutPath = path.join(opts.outDir, `${opts.name}_master.png`);
   let masterPath = opts.master ? path.resolve(opts.master) : masterOutPath;
 
+  const archetypeDesc = ARCHETYPE_PROMPTS[opts.archetype] || ARCHETYPE_PROMPTS.three_quarter_charm;
   if (opts.master && opts.normalizeMaster) {
-    console.log(`[master] Normalizing input portrait to Live2D front-facing bust on ${chroma.hex}...`);
+    console.log(`[master] Normalizing input portrait (${opts.archetype}) on ${chroma.hex}...`);
     const normPrompt =
-      `Convert this anime character into a Live2D-ready symmetrical front-facing bust-up portrait, ` +
-      `centered in a 1:1 square frame with clean margins around the head and shoulders, neutral calm expression, ` +
-      `preserving the exact hair, eyes, outfit, and art style. Background must be 100% ${chroma.desc} with zero shadows or gradients.`;
+      `Convert this anime character into a ${archetypeDesc} ` +
+      `Preserve the exact hair, eyes, outfit, accessories, and art style. Background must be 100% ${chroma.desc} with zero shadows or gradients.`;
     const png = await callNanoBananaImage({
       apiKey,
       model: opts.model,
@@ -284,10 +347,10 @@ async function main() {
     masterPath = masterOutPath;
     console.log(`  -> Saved normalized master: ${masterOutPath}`);
   } else if (!existsSync(masterPath)) {
-    console.log(`[master] Generating Live2D portrait via ${opts.model} (chroma=${chromaName} ${chroma.hex})...`);
+    console.log(`[master] Generating Live2D portrait (${opts.archetype}) via ${opts.model} (chroma=${chromaName} ${chroma.hex})...`);
     const avoidColor = chromaName === "green" ? "GREEN" : chromaName === "magenta" ? "BRIGHT MAGENTA" : "BRIGHT CYAN";
     const masterPrompt =
-      `Live2D-ready anime character bust-up portrait, symmetrical front-facing neutral pose, centered in 1:1 square frame with clean margins. ` +
+      `${archetypeDesc} ` +
       `Character: ${opts.prompt}. STRICTLY NO ${avoidColor} background bleed on the character edges. ` +
       `100% ${chroma.desc} background with zero shadows or gradients.`;
     const png = await callNanoBananaImage({ apiKey, model: opts.model, textPrompt: masterPrompt });
@@ -318,7 +381,7 @@ async function main() {
     return;
   }
 
-  let layers = buildLayerPrompts(chroma.desc);
+  let layers = buildLayerPrompts(chroma.desc, opts.expressive);
   if (opts.noAccessory) layers = layers.filter((l) => l.id !== "accessory");
   if (opts.noHairBack) layers = layers.filter((l) => l.id !== "hair_back");
   if (opts.only && opts.only.length > 0) {

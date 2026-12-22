@@ -58,6 +58,9 @@ export const DEFORM_EYE_IRIS = 5;
 export const DEFORM_EYE_LASH = 6;
 export const DEFORM_MOUTH = 7;
 export const DEFORM_CHEEK_PUFF = 8;
+export const DEFORM_EYEBROW = 9;
+export const DEFORM_FX_OVERLAY = 10;
+export const DEFORM_FLIPBOOK = 11;
 
 /** v2 springGroup indices for PENDULUM_CHAIN. */
 export const SPRING_BACK = 0;
@@ -72,7 +75,7 @@ export const BEND_AHOGE = 2;
 export const BEND_LEGACY_CAT_EARS_AHOGE = 3;
 export const BEND_LEGACY_EARS_ONLY = 4;
 
-/** v2 springGroup side selectors for EYE_*. */
+/** v2 springGroup side selectors for EYE_* and EYEBROW. */
 export const EYE_SIDE_BOTH = 0;
 export const EYE_SIDE_LEFT = 1;
 export const EYE_SIDE_RIGHT = 2;
@@ -81,6 +84,7 @@ export const EYE_SIDE_RIGHT = 2;
 export const OPACITY_NONE = 0;
 export const OPACITY_BLUSH = 1;
 export const OPACITY_HIDE_EYES_CLOSED = 2;
+export const OPACITY_FX = 3;
 
 /** v2 per-layer behavioral flags. */
 export const LAYER_FLAG_STEP_THROTTLE = 1 << 0;

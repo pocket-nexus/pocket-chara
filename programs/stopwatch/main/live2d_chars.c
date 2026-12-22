@@ -349,6 +349,28 @@ static void scan_scenes_and_motions_locked(const char *select_scene) {
   }
 }
 
+static void auto_match_scene_for_char_locked(void) {
+  if (s_scene_count <= 0)
+    return;
+  const char *cid = (s_active_idx >= 0 && s_active_idx < s_char_count)
+                        ? s_chars[s_active_idx].id
+                        : "";
+  size_t clen = strlen(cid);
+  int matched = -1;
+  if (clen > 0) {
+    for (int i = 0; i < s_scene_count; i++) {
+      if (strncasecmp(s_scenes[i].file, cid, clen) == 0 &&
+          (s_scenes[i].file[clen] == '-' || s_scenes[i].file[clen] == '_' ||
+           s_scenes[i].file[clen] == '.')) {
+        matched = i;
+        break;
+      }
+    }
+  }
+  s_active_scene_idx = matched;
+  s_scene_pending = true;
+}
+
 esp_err_t live2d_chars_init(void) {
   if (!s_lock)
     s_lock = xSemaphoreCreateMutex();
@@ -396,9 +418,10 @@ esp_err_t live2d_chars_init(void) {
   xSemaphoreTake(s_lock, portMAX_DELAY);
   scan_chars_locked(saved_id);
   scan_scenes_and_motions_locked(NULL);
+  auto_match_scene_for_char_locked();
   s_switch_pending = true;
   s_motions_pending = true;
-  s_scene_pending = (s_scene_count > 0);
+  s_scene_pending = true;
   xSemaphoreGive(s_lock);
 
   ESP_LOGI(TAG,
@@ -701,11 +724,13 @@ static void apply_dynamic_scene(m5_pocket_app *app) {
 
   xSemaphoreTake(s_lock, portMAX_DELAY);
   int idx = s_active_scene_idx;
+  int scount = s_scene_count;
   scene_entry_t se = {0};
   if (idx >= 0 && idx < s_scene_count)
     se = s_scenes[idx];
   xSemaphoreGive(s_lock);
 
+  m5_pocket_bridge_set_number("sceneCount", (double)scount);
   free_dynamic_scene_textures(rt);
   if (idx < 0 || !se.file[0]) {
     s_scene_gen++;
@@ -1178,6 +1203,7 @@ bool live2d_chars_handle_request(m5_pocket_app *app,
     if (s_char_count > 1) {
       s_active_idx = (s_active_idx + 1) % s_char_count;
       save_active_id_locked();
+      auto_match_scene_for_char_locked();
       s_switch_pending = true;
     }
     int cur = s_active_idx, cnt = s_char_count;
@@ -1190,6 +1216,7 @@ bool live2d_chars_handle_request(m5_pocket_app *app,
     if (s_char_count > 1) {
       s_active_idx = (s_active_idx + s_char_count - 1) % s_char_count;
       save_active_id_locked();
+      auto_match_scene_for_char_locked();
       s_switch_pending = true;
     }
     int cur = s_active_idx, cnt = s_char_count;
@@ -1203,6 +1230,7 @@ bool live2d_chars_handle_request(m5_pocket_app *app,
     if (idx >= 0 && idx < s_char_count) {
       s_active_idx = idx;
       save_active_id_locked();
+      auto_match_scene_for_char_locked();
       s_switch_pending = true;
     }
     xSemaphoreGive(s_lock);

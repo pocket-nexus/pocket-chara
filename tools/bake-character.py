@@ -1125,11 +1125,15 @@ def make_sclera_iris_lash(
 def clean_eye_expression_layer(
     expr_img: Image.Image,
     eye_metrics: dict | None = None,
+    keep_open_eye: bool = False,
 ) -> Image.Image:
     """
     Strip stray bang-edge halos, outer-cheek fringes, and eyebrow bars from
-    `eyes_blink` / `eyes_happy` diff layers by keeping only pixels inside each
-    measured eye's anatomical socket window and dropping warm skin-fringe streaks.
+    `eyes_blink` / `eyes_happy` / `eyes_shock` / `eyes_smug` diff layers by
+    keeping only pixels inside each measured eye's anatomical socket window.
+    When `keep_open_eye=True` (used for shock/smug open-eye swaps), retains full
+    white sclera, shrunk pupils, and irises inside each socket ellipse instead
+    of collapsing to a single dark eyelash curve.
     """
     rgba = expr_img.convert("RGBA")
     w, h = rgba.size
@@ -1147,17 +1151,35 @@ def clean_eye_expression_layer(
             ry = max(h * 0.22, e.get("ballRy", e["ry"] * 1.15) * h)
             x0 = max(0 if side == 0 else int(w * 0.52), int(cx - rx * 1.55))
             x1 = min(int(w * 0.48) if side == 0 else w - 1, int(cx + rx * 1.55))
-            y0 = max(0, int(cy - ry * 1.15))
-            y1 = min(h - 1, int(cy + ry * 1.20))
+            y0 = max(0, int(cy - ry * (1.28 if keep_open_eye else 1.15)))
+            y1 = min(h - 1, int(cy + ry * (1.28 if keep_open_eye else 1.20)))
         else:
             x0 = int(w * (0.06 if side == 0 else 0.56))
             x1 = int(w * (0.44 if side == 0 else 0.94))
-            y0 = int(h * 0.22)
-            y1 = int(h * 0.88)
+            y0 = int(h * (0.14 if keep_open_eye else 0.22))
+            y1 = int(h * (0.94 if keep_open_eye else 0.88))
         boxes.append((x0, y0, x1, y1))
 
     out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     op = out.load()
+
+    if keep_open_eye:
+        for x0, y0, x1, y1 in boxes:
+            cx_box = (x0 + x1) * 0.5
+            cy_box = (y0 + y1) * 0.5
+            rx_box = max(1.0, (x1 - x0) * 0.5)
+            ry_box = max(1.0, (y1 - y0) * 0.5)
+            for y in range(y0, y1 + 1):
+                ny = (y - cy_box) / ry_box
+                for x in range(x0, x1 + 1):
+                    nx = (x - cx_box) / rx_box
+                    # Soft superellipse socket mask keeps wide shocked eyes + pupils
+                    # while trimming stray eyebrow corners or outer hair specks
+                    if (nx * nx) * 0.92 + (ny * ny) * 0.96 > 1.18:
+                        continue
+                    if px[x, y][3] > 12:
+                        op[x, y] = px[x, y]
+        return out
 
     for x0, y0, x1, y1 in boxes:
         # Step A: find true dark closed/happy eyelash core pixels (lum < 145)

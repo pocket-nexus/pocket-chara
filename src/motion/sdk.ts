@@ -11,11 +11,20 @@
  *     broken third-party `.mot.pak` is cleanly unloaded without crashing the host.
  */
 
-export type Live2DMoodId = "calm" | "happy" | "wink" | "shy" | "surprised" | "sleepy";
+export type Live2DMoodId =
+  | "calm"
+  | "happy"
+  | "wink"
+  | "shy"
+  | "surprised"
+  | "sleepy"
+  | "shock"
+  | "smug"
+  | "playful";
 export type TouchZone = "none" | "head" | "cheek_l" | "cheek_r" | "face" | "body" | "edge";
 export type DeviceOrientation = "upright" | "left" | "right" | "upside_down" | "face_up" | "face_down";
 export type DayPeriod = "morning" | "afternoon" | "evening" | "night";
-export type ParticleKind = "heart" | "star";
+export type ParticleKind = "heart" | "star" | "sparkle" | "sweat" | "shock";
 
 /** Complete read-only snapshot of StopWatch / Tab5 sensors, inputs & system state. */
 export interface DeviceEnv {
@@ -116,6 +125,17 @@ export interface MotionRigPatch {
   earFold?: number; // [0..1]
   earTwitch?: number; // [-1..1]
   ahoge?: number; // [-1.5..1.5]
+  squishX?: number; // [-0.35..0.35] horizontal squash/stretch
+  squishY?: number; // [-0.35..0.35] vertical squash/stretch
+  tremor?: number; // [0..1] high-frequency comic shock/excited tremor
+  irisScale?: number; // [0.35..1.35] pupil dilation/contraction (1 = rest)
+  browLY?: number; // [-1..1] left eyebrow vertical offset
+  browRY?: number; // [-1..1] right eyebrow vertical offset
+  browAngle?: number; // [-1..1] eyebrow slant (+ smug/angry V, - worried /\)
+  fxSlot?: number; // 0 = off, 1..4 = comic 2D FX overlay slot
+  fxOpacity?: number; // [0..1] comic overlay opacity
+  clip?: number; // 0..4 flipbook clip index (for DEFORM_FLIPBOOK)
+  clipSpeed?: number; // [0.1..4] flipbook playback speed multiplier
 }
 
 export type RigChannelKey = keyof MotionRigPatch;
@@ -177,6 +197,17 @@ export const ease = {
     const c3 = c1 + 1;
     const u = t - 1;
     return 1 + c3 * u * u * u + c1 * u * u;
+  },
+  inBack: (t: number) => {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    return c3 * t * t * t - c1 * t * t;
+  },
+  outElastic: (t: number) => {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const c4 = (2 * Math.PI) / 3;
+    return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
   },
   inOutSine: (t: number) => -(Math.cos(Math.PI * t) - 1) * 0.5,
 } as const;

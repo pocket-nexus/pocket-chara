@@ -51,12 +51,13 @@ import {
   createButton,
   createFrameDispatcher,
   createImage,
+  createParticlePool,
   createText,
   createView,
   rgba,
 } from "../ui/kit";
 
-const MOOD_NAMES = ["Normal", "Happy", "Wink", "Shy", "Surprised", "Sleepy"] as const;
+const MOOD_NAMES = ["Normal", "Happy", "Wink", "Shy", "Surprised", "Sleepy", "Smug", "Shock"] as const;
 const TRACK_MODES = ["face", "imu", "off"] as const;
 const TRACK_LABELS = ["Track: Face", "Track: IMU", "Track: Off"] as const;
 
@@ -137,6 +138,7 @@ export function mountTab5App() {
     }
   }
   bindLive2DNodes(layerNodeIds, blinkNodeId);
+  const particles = createParticlePool(stageContainer.id, STAGE_SIZE, resolveTextureHandle, 8);
 
   // Floating reopen pill when dock is hidden
   const showDockBtn = createButton(
@@ -288,9 +290,9 @@ export function mountTab5App() {
   );
   createButton(
     dock.id,
-    "Breeze",
+    "Shock",
     { x: 138, y: 196, w: 56, h: 36, radius: 12, bg: rgba("#1B223C"), font: FONT.xsBold, textColor: rgba("#DCE4FF") },
-    () => triggerLive2DMotionById("breeze"),
+    () => triggerLive2DMotionById("comic-shock"),
     hitHandlers,
   );
 
@@ -384,7 +386,9 @@ export function mountTab5App() {
     statusText.setText(`${pad2(hwHour())}:${pad2(hwMinute())} · ${pct}${suffix}`);
   }
 
-  setLive2DDeviceMeta("tab5", BUILTIN_SCENES[0]!.id);
+  setLive2DDeviceMeta("tab5", BUILTIN_SCENES[0]!.id, {
+    onParticle: (kind, count) => particles.spawn(kind, count),
+  });
   refreshLabels();
   syncHud();
 
@@ -416,6 +420,7 @@ export function mountTab5App() {
     onTick: (dtMs, currentButtons) => {
       setLive2DButtonState(currentButtons);
       stepLive2DEngine(dtMs);
+      particles.step(dtMs);
       if (consumeLive2DHudDirty()) {
         moodCode = getLive2DMoodCode() | 0;
         refreshLabels();

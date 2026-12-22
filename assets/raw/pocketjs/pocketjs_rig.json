@@ -1,0 +1,34 @@
+{
+  "headCx": 0.495,
+  "headCy": 0.425,
+  "headRx": 0.225,
+  "headRy": 0.23,
+  "neckY": 0.665,
+  "restYaw": -0.22,
+  "restRoll": 0.09,
+  "eyeBox": [
+    0.322,
+    0.405,
+    0.63,
+    0.54
+  ],
+  "mouthBox": [
+    0.405,
+    0.54,
+    0.515,
+    0.62
+  ],
+  "blushBox": [
+    0.325,
+    0.498,
+    0.585,
+    0.578
+  ],
+  "hairBackSway": 1.05,
+  "hairSideSway": 1.05,
+  "bangsSway": 1.0,
+  "browLiftScale": 0.024,
+  "browAngleScale": 0.015,
+  "defaultTheme": "midnight",
+  "defaultPhysics": "bouncy"
+}

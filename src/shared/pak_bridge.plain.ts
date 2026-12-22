@@ -783,6 +783,10 @@ export function hwSceneGen(): number {
   return hwState.sceneGen;
 }
 
+export function hwSceneCount(): number {
+  return hwState.sceneCount;
+}
+
 export function hwMotCount(): number {
   return hwState.motCount;
 }

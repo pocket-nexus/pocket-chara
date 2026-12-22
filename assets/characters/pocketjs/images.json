@@ -43,7 +43,19 @@
     "psm": 5,
     "linear": false
   },
-  "images/pocketjs_accessory.png": {
+  "images/pocketjs_eyebrows.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/pocketjs_acc_earring_0.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/pocketjs_acc_ahoge_1.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/pocketjs_acc_hairpin_2.png": {
     "psm": 5,
     "linear": false
   },
@@ -64,6 +76,18 @@
     "linear": false
   },
   "images/pocketjs_mouth_shy.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/pocketjs_eyes_shock.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/pocketjs_eyes_smug.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/pocketjs_mouth_playful.png": {
     "psm": 5,
     "linear": false
   },

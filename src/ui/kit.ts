@@ -508,3 +508,135 @@ export function createFrameDispatcher(cb: FrameInputCallbacks) {
     cb.onTick(dtMs, btnMask);
   };
 }
+
+export interface ParticlePoolHandle {
+  spawn(kind: string, count?: number): void;
+  step(dtMs: number): void;
+  activeCount(): number;
+}
+
+/**
+ * Zero-allocation pre-created floating particle pool (hearts / stars / sparkles)
+ * mounted inside the Live2D stage container. Uses dirty-checked 1px quantized
+ * transforms so idle frames cost zero PocketJS ops.
+ */
+export function createParticlePool(
+  parentId: number,
+  stageSize: number,
+  resolveTex: (name: string) => number,
+  poolSize = 8,
+): ParticlePoolHandle {
+  const nodes: ImageHandle[] = new Array(poolSize);
+  const alive = new Uint8Array(poolSize);
+  const age = new Float32Array(poolSize);
+  const life = new Float32Array(poolSize);
+  const x0 = new Float32Array(poolSize);
+  const y0 = new Float32Array(poolSize);
+  const vx = new Float32Array(poolSize);
+  const vy = new Float32Array(poolSize);
+  const phase = new Float32Array(poolSize);
+  let active = 0;
+  let seq = 0;
+  let heartTex = -1;
+  let starTex = -1;
+
+  for (let i = 0; i < poolSize; i++) {
+    nodes[i] = createImage(parentId, -1, {
+      x: 0,
+      y: 0,
+      w: 28,
+      h: 28,
+      hitPass: true,
+      visible: false,
+      opacity: 0,
+    });
+  }
+
+  function ensureTex(): void {
+    if (heartTex < 0) heartTex = resolveTex("images/particle_heart.png");
+    if (starTex < 0) starTex = resolveTex("images/particle_star.png");
+  }
+
+  return {
+    spawn(kind: string, count = 2) {
+      ensureTex();
+      const tex =
+        kind === "heart"
+          ? heartTex >= 0
+            ? heartTex
+            : starTex
+          : starTex >= 0
+            ? starTex
+            : heartTex;
+      if (tex < 0) return;
+      const n = count < 1 ? 1 : count > poolSize ? poolSize : count | 0;
+      for (let k = 0; k < n; k++) {
+        // Pick first free slot or recycle oldest slot
+        let slot = -1;
+        let oldestAge = -1;
+        let oldestIdx = 0;
+        for (let i = 0; i < poolSize; i++) {
+          if (alive[i] === 0) {
+            slot = i;
+            break;
+          }
+          if (age[i]! > oldestAge) {
+            oldestAge = age[i]!;
+            oldestIdx = i;
+          }
+        }
+        if (slot < 0) {
+          slot = oldestIdx;
+        } else {
+          active++;
+        }
+        seq++;
+        const side = (seq & 1) === 0 ? 1 : -1;
+        const spread = ((seq * 37) % 100) * 0.01;
+        alive[slot] = 1;
+        age[slot] = 0;
+        life[slot] = 0.95 + spread * 0.45;
+        x0[slot] = stageSize * (0.5 + side * (0.14 + spread * 0.22)) - 14;
+        y0[slot] = stageSize * (0.28 + spread * 0.16) - 14;
+        vx[slot] = side * (14 + spread * 24);
+        vy[slot] = -(48 + spread * 34);
+        phase[slot] = seq * 1.9;
+        const nd = nodes[slot]!;
+        nd.setImage(tex);
+        nd.setTranslate(Math.round(x0[slot]!), Math.round(y0[slot]!));
+        nd.setOpacity(1);
+        nd.setVisible(true);
+      }
+    },
+
+    step(dtMs: number) {
+      if (active <= 0) return;
+      const dt = (dtMs > 0 ? dtMs : 16.67) * 0.001;
+      for (let i = 0; i < poolSize; i++) {
+        if (alive[i] === 0) continue;
+        const t = age[i]! + dt;
+        const dur = life[i]!;
+        const nd = nodes[i]!;
+        if (t >= dur) {
+          alive[i] = 0;
+          active--;
+          nd.setVisible(false);
+          nd.setOpacity(0);
+          continue;
+        }
+        age[i] = t;
+        const u = t / dur;
+        const px = x0[i]! + vx[i]! * t + Math.sin(t * 7.0 + phase[i]!) * 7.0;
+        const py = y0[i]! + vy[i]! * t + 18.0 * t * t;
+        const op = u < 0.15 ? u / 0.15 : u > 0.65 ? (1.0 - u) / 0.35 : 1.0;
+        const qOp = Math.round(Math.max(0, Math.min(1, op)) * 20) / 20;
+        nd.setTranslate(Math.round(px), Math.round(py));
+        nd.setOpacity(qOp);
+      }
+    },
+
+    activeCount() {
+      return active;
+    },
+  };
+}
