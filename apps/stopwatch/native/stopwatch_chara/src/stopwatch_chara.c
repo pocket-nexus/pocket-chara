@@ -7,6 +7,7 @@
  */
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "m5_stopwatch/bsp.h"
@@ -24,6 +25,7 @@ static const char *TAG = "sw_chara";
 #define BUTTON_CHORD_BIT 0x0001u /* BTN.SELECT: A+B chord -> switch character */
 #define SENSOR_PERIOD_MS 20      /* 50 Hz IMU */
 #define BATTERY_DIVIDER 50       /* 1 Hz battery */
+#define CHORD_RELEASE_DEBOUNCE_US 80000 /* 80 ms post-chord release guard */
 
 static bool s_imu_ready = false;
 
@@ -98,13 +100,17 @@ static uint32_t read_raw_buttons(void) {
 
 /* Hardware A+B chord arbiter (called once per frame by pocket_app/src/input.c):
  *   - Pressing A + B together immediately emits BUTTON_CHORD_BIT (once per
- *     press) and suppresses single-button triggers until both keys are released.
+ *     press) and suppresses single-button triggers until both keys are released
+ *     and stay quiet past CHORD_RELEASE_DEBOUNCE_US (preventing staggered
+ *     release bounce from firing a spurious single A or B tap).
  *   - Releasing a single A or B tap (without chord) emits BUTTON_A_BIT or
  *     BUTTON_B_BIT. */
 uint32_t stopwatch_chara_plugin_buttons(void *context) {
   (void)context;
   static uint32_t s_prev_raw = 0;
   static bool s_chord_latched = false;
+  static int64_t s_chord_quiet_until_us = 0;
+  const int64_t now_us = esp_timer_get_time();
   const uint32_t raw = read_raw_buttons() & (BUTTON_A_BIT | BUTTON_B_BIT);
   uint32_t out = 0;
   if (raw == (BUTTON_A_BIT | BUTTON_B_BIT)) {
@@ -112,11 +118,17 @@ uint32_t stopwatch_chara_plugin_buttons(void *context) {
       s_chord_latched = true;
       out = BUTTON_CHORD_BIT;
     }
+    s_chord_quiet_until_us = now_us + CHORD_RELEASE_DEBOUNCE_US;
   } else if (raw == 0) {
-    if (!s_chord_latched && s_prev_raw != 0) {
+    if (s_chord_latched) {
+      s_chord_latched = false;
+      s_chord_quiet_until_us = now_us + CHORD_RELEASE_DEBOUNCE_US;
+    } else if (s_prev_raw != 0 && now_us >= s_chord_quiet_until_us) {
       out = s_prev_raw;
     }
-    s_chord_latched = false;
+  } else if (now_us < s_chord_quiet_until_us) {
+    /* Staggered contact bounce right after releasing a chord: stay latched. */
+    s_chord_latched = true;
   }
   s_prev_raw = raw;
   return out;
