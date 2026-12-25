@@ -70,8 +70,9 @@ POCKETJS_ROOT=/path/to/pocketjs bun run build:sugarat
 | --- | --- | --- |
 | Touch drag / tap | Gaze follow, head pat / tap reactions & particles | Gaze follow, head pat / tap reactions & particles |
 | Top status pill | Opens circular menu (shows Character, RTC `HH:MM`, Battery) | Opens circular menu (shows Character, Battery) |
-| Physical key A / Side key | Switch next character + matched scene (+ haptic) | Switch next character + matched scene (+ tone) |
-| Physical key B | Toggle circular menu (+ haptic) | — |
+| Physical key A / Side key | Short tap cycles mood (+ haptic) | Short click switches next character + matched scene (+ tone) |
+| Physical key B | Short tap cycles scene (+ haptic) | — |
+| Physical keys A + B chord | Switch next character + matched scene (+ haptic) | — |
 
 ## License
 

@@ -45,6 +45,7 @@ import {
 import { BUILTIN_ROSTER, BUILTIN_SCENES } from "../generated/builtin_roster.ts";
 import {
   ALIGN,
+  BTN,
   FONT,
   JUSTIFY,
   ROOT_ID,
@@ -613,14 +614,15 @@ export function mountRoundCharaApp(profile: RoundDeviceProfile): void {
   });
   hitHandlers.set(menuScrim.id, () => setMenuOpen(false));
 
-  // Hardware buttons: Key A (or Sugarat side key) switches character; Key B toggles menu
-  onKeyACb = () => {
-    switchCharacter(charIdx + 1);
-  };
-  onKeyBCb = () => {
-    setMenuOpen(!menuOpen);
-    hw.feedbackClick(menuOpen ? 988 : 660);
-  };
+  // Hardware buttons:
+  //   - Sugarat: single side key (PR #11 button_key_click) switches character.
+  //   - StopWatch: handled in onButtonEdge via native A+B chord arbiter
+  //     (A = mood, B = scene, A+B/SELECT = character; menu via top pill only).
+  if (profile.id === "sugarat") {
+    onKeyACb = () => {
+      switchCharacter(charIdx + 1);
+    };
+  }
 
   // Load default character (Kazusa v2 + Xmas Snow)
   switchCharacter(0);
@@ -665,8 +667,18 @@ export function mountRoundCharaApp(profile: RoundDeviceProfile): void {
       live2DTouchEnd();
       if (wasTap) live2DQuickTap();
     },
-    onButtonEdge: () => {
-      // Physical buttons are handled edge-triggered via driver_bridge (onKeyA/onKeyB)
+    onButtonEdge: (edge) => {
+      if (profile.id !== "stopwatch") return;
+      if ((edge & BTN.SELECT) !== 0) {
+        switchCharacter(charIdx + 1);
+      } else if ((edge & BTN.A) !== 0) {
+        moodCode = cycleLive2DMoodCode(1);
+        refreshMenuButtons();
+        hw.feedbackClick(784);
+      } else if ((edge & BTN.B) !== 0) {
+        applyScene((sceneIdx + 1) % BUILTIN_SCENES.length);
+        hw.feedbackClick(880);
+      }
     },
     onTick: (dtMs, btnBits) => {
       syncHardwareSensors();

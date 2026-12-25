@@ -610,18 +610,11 @@ function buildSlotGeometry(slot: MeshBufferSlot, spec: CharacterMeshLayer): void
     slot.cageSpecBytes.byteLength > 0 &&
     hasMeshCage
   ) {
-    // Host supports OP.setMeshCage: release JS fallback lattice weights and
-    // transient external restVerts/indices so ValueHeap stays well below 16,384!
-    // Keep DEFORM_EYE_LASH / DEFORM_EYE_IRIS weights for wink & pupil-scale fallback.
+    // Host supports OP.setMeshCage: release transient JS fallback lattice
+    // weights while preserving immutable pack.meshes geometry for re-selection.
     slot.rv = EMPTY_NUMS;
     slot.cellIdx = EMPTY_NUMS;
     slot.cellW = EMPTY_NUMS;
-    if (activePack !== DEFAULT_MIKA_PACK) {
-      const m = spec as { restVerts: readonly number[]; indices: readonly number[]; fullIndices?: readonly number[] };
-      m.restVerts = EMPTY_NUMS;
-      m.indices = EMPTY_NUMS;
-      m.fullIndices = undefined;
-    }
   }
   if (mode === DEFORM_EYE_LASH && needJsMeshBuf) {
     const lLen = 8 + vc * 16 + eyeLashLeftIdx.length * 2;
@@ -1222,6 +1215,7 @@ export function loadLive2DCharacterPack(
     slot.altTexHandles[1] = -1;
     slot.altTexHandles[2] = -1;
     slot.altTexHandles[3] = -1;
+    slot.lastOpacity = -1;
     slot.cleared = false;
     if (layerSpec.vertexCount === 0 && slot.nodeId > 0 && ui && typeof ui.setMesh === "function") {
       ui.setMesh(slot.nodeId, -1, EMPTY_BYTES);
@@ -1391,6 +1385,7 @@ export function resetLive2DEngine(): void {
     slot.altTexHandles[1] = -1;
     slot.altTexHandles[2] = -1;
     slot.altTexHandles[3] = -1;
+    slot.lastOpacity = -1;
     slot.cleared = false;
   }
 }

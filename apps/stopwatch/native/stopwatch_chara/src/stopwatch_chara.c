@@ -19,10 +19,11 @@
 
 static const char *TAG = "sw_chara";
 
-#define BUTTON_A_BIT 0x0100u /* BTN.LTRIGGER */
-#define BUTTON_B_BIT 0x0200u /* BTN.RTRIGGER */
-#define SENSOR_PERIOD_MS 20  /* 50 Hz IMU */
-#define BATTERY_DIVIDER 50   /* 1 Hz battery */
+#define BUTTON_A_BIT 0x0100u     /* BTN.LTRIGGER: Left tap -> cycle mood */
+#define BUTTON_B_BIT 0x0200u     /* BTN.RTRIGGER: Right tap -> cycle scene */
+#define BUTTON_CHORD_BIT 0x0001u /* BTN.SELECT: A+B chord -> switch character */
+#define SENSOR_PERIOD_MS 20      /* 50 Hz IMU */
+#define BATTERY_DIVIDER 50       /* 1 Hz battery */
 
 static bool s_imu_ready = false;
 
@@ -84,8 +85,7 @@ void stopwatch_chara_plugin_init(void) {
   }
 }
 
-uint32_t stopwatch_chara_plugin_buttons(void *context) {
-  (void)context;
+static uint32_t read_raw_buttons(void) {
   uint32_t bits = 0;
   if (!gpio_get_level(M5_STOPWATCH_PIN_BUTTON_A)) {
     bits |= BUTTON_A_BIT;
@@ -93,8 +93,33 @@ uint32_t stopwatch_chara_plugin_buttons(void *context) {
   if (!gpio_get_level(M5_STOPWATCH_PIN_BUTTON_B)) {
     bits |= BUTTON_B_BIT;
   }
-  bits |= pocket_app_scripted_buttons() & (BUTTON_A_BIT | BUTTON_B_BIT);
   return bits;
+}
+
+/* Hardware A+B chord arbiter (called once per frame by pocket_app/src/input.c):
+ *   - Pressing A + B together immediately emits BUTTON_CHORD_BIT (once per
+ *     press) and suppresses single-button triggers until both keys are released.
+ *   - Releasing a single A or B tap (without chord) emits BUTTON_A_BIT or
+ *     BUTTON_B_BIT. */
+uint32_t stopwatch_chara_plugin_buttons(void *context) {
+  (void)context;
+  static uint32_t s_prev_raw = 0;
+  static bool s_chord_latched = false;
+  const uint32_t raw = read_raw_buttons() & (BUTTON_A_BIT | BUTTON_B_BIT);
+  uint32_t out = 0;
+  if (raw == (BUTTON_A_BIT | BUTTON_B_BIT)) {
+    if (!s_chord_latched) {
+      s_chord_latched = true;
+      out = BUTTON_CHORD_BIT;
+    }
+  } else if (raw == 0) {
+    if (!s_chord_latched && s_prev_raw != 0) {
+      out = s_prev_raw;
+    }
+    s_chord_latched = false;
+  }
+  s_prev_raw = raw;
+  return out;
 }
 
 void stopwatch_chara_plugin_before_frame(void *context) {
@@ -106,7 +131,7 @@ void stopwatch_chara_plugin_before_frame(void *context) {
   pocket_bridge_set_number("minute", (double)local.tm_min);
   pocket_bridge_set_number("second", (double)local.tm_sec);
 
-  const uint32_t keys = stopwatch_chara_plugin_buttons(NULL);
+  const uint32_t keys = read_raw_buttons();
   pocket_bridge_set_bool("keyA", (keys & BUTTON_A_BIT) != 0);
   pocket_bridge_set_bool("keyB", (keys & BUTTON_B_BIT) != 0);
 }
