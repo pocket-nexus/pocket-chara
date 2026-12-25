@@ -1,0 +1,142 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Lightweight StopWatch peripheral bridge for Pocket Chara on upstream
+ * PocketJS + @pocketjs/targets (`m5_bsp_stopwatch`).
+ *
+ * Runs I2C sensor polling (BMI270 IMU @ 50 Hz, PM1 battery @ 1 Hz) on Core 0
+ * so Core 1 (QuickJS-ng + rasterizer) never blocks on I2C transactions.
+ */
+#include "driver/gpio.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "m5_stopwatch/bsp.h"
+#include "pocket_app/app.h"
+#include "stopwatch_chara_plugin.h"
+#include <stdbool.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+static const char *TAG = "sw_chara";
+
+#define BUTTON_A_BIT 0x0100u /* BTN.LTRIGGER */
+#define BUTTON_B_BIT 0x0200u /* BTN.RTRIGGER */
+#define SENSOR_PERIOD_MS 20  /* 50 Hz IMU */
+#define BATTERY_DIVIDER 50   /* 1 Hz battery */
+
+static bool s_imu_ready = false;
+
+static void sync_clock_from_rtc(void) {
+  struct tm rtc_tm;
+  if (m5_stopwatch_rtc_get(&rtc_tm) == ESP_OK) {
+    time_t secs = mktime(&rtc_tm);
+    if (secs > 0) {
+      struct timeval tv = {.tv_sec = secs, .tv_usec = 0};
+      settimeofday(&tv, NULL);
+    }
+  }
+}
+
+static void publish_sensors_once(bool read_battery) {
+  if (read_battery) {
+    m5_stopwatch_battery_t bat;
+    if (m5_stopwatch_battery_read(&bat) == ESP_OK) {
+      pocket_bridge_set_number("batteryLevel", (double)bat.level);
+      pocket_bridge_set_bool("charging", bat.charging);
+    }
+  }
+  if (s_imu_ready) {
+    m5_stopwatch_imu_sample_t imu;
+    if (m5_stopwatch_imu_read(&imu) == ESP_OK) {
+      pocket_bridge_set_number("accelX", (double)imu.accel_x);
+      pocket_bridge_set_number("accelY", (double)imu.accel_y);
+      pocket_bridge_set_number("accelZ", (double)imu.accel_z);
+      pocket_bridge_set_number("gyroX", (double)imu.gyro_x);
+      pocket_bridge_set_number("gyroY", (double)imu.gyro_y);
+      pocket_bridge_set_number("gyroZ", (double)imu.gyro_z);
+    }
+  }
+}
+
+static void sensors_task(void *arg) {
+  (void)arg;
+  TickType_t wake = xTaskGetTickCount();
+  unsigned tick = 0;
+  for (;;) {
+    vTaskDelayUntil(&wake, pdMS_TO_TICKS(SENSOR_PERIOD_MS));
+    publish_sensors_once((tick++ % BATTERY_DIVIDER) == 0);
+  }
+}
+
+void stopwatch_chara_plugin_init(void) {
+  sync_clock_from_rtc();
+  if (m5_stopwatch_imu_init() == ESP_OK) {
+    s_imu_ready = true;
+    ESP_LOGI(TAG, "BMI270 IMU ready");
+  } else {
+    ESP_LOGW(TAG, "BMI270 IMU init failed");
+  }
+  m5_stopwatch_display_set_brightness(70);
+  publish_sensors_once(true);
+  if (xTaskCreatePinnedToCore(sensors_task, "sw_sensors", 4096, NULL, 4, NULL,
+                              0) != pdPASS) {
+    ESP_LOGW(TAG, "failed to start sensor task");
+  }
+}
+
+uint32_t stopwatch_chara_plugin_buttons(void *context) {
+  (void)context;
+  uint32_t bits = 0;
+  if (!gpio_get_level(M5_STOPWATCH_PIN_BUTTON_A)) {
+    bits |= BUTTON_A_BIT;
+  }
+  if (!gpio_get_level(M5_STOPWATCH_PIN_BUTTON_B)) {
+    bits |= BUTTON_B_BIT;
+  }
+  bits |= pocket_app_scripted_buttons() & (BUTTON_A_BIT | BUTTON_B_BIT);
+  return bits;
+}
+
+void stopwatch_chara_plugin_before_frame(void *context) {
+  (void)context;
+  time_t now = time(NULL);
+  struct tm local;
+  localtime_r(&now, &local);
+  pocket_bridge_set_number("hour", (double)local.tm_hour);
+  pocket_bridge_set_number("minute", (double)local.tm_min);
+  pocket_bridge_set_number("second", (double)local.tm_sec);
+
+  const uint32_t keys = stopwatch_chara_plugin_buttons(NULL);
+  pocket_bridge_set_bool("keyA", (keys & BUTTON_A_BIT) != 0);
+  pocket_bridge_set_bool("keyB", (keys & BUTTON_B_BIT) != 0);
+}
+
+static bool req_is(const pocket_app_request *req, const char *name) {
+  return req->name_length == strlen(name) &&
+         memcmp(req->name, name, req->name_length) == 0;
+}
+
+static double req_arg(const pocket_app_request *req, size_t idx, double def) {
+  return idx < req->argc ? req->args[idx] : def;
+}
+
+void stopwatch_chara_plugin_on_request(void *context,
+                                       const pocket_app_request *request) {
+  (void)context;
+  if (!request) {
+    return;
+  }
+  if (req_is(request, "vibrate")) {
+    const double ms = req_arg(request, 0, 18.0);
+    const double strength = req_arg(request, 1, 60.0);
+    const uint16_t dur = ms < 1.0 ? 1 : (ms > 1000.0 ? 1000 : (uint16_t)ms);
+    const uint8_t str =
+        strength < 1.0 ? 1 : (strength > 100.0 ? 100 : (uint8_t)strength);
+    m5_stopwatch_vibrate(dur, str);
+  } else if (req_is(request, "brightness")) {
+    const double pct = req_arg(request, 0, 70.0);
+    const uint8_t val =
+        pct < 5.0 ? 5 : (pct > 100.0 ? 100 : (uint8_t)pct);
+    m5_stopwatch_display_set_brightness(val);
+  }
+}

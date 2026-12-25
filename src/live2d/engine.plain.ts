@@ -103,6 +103,7 @@ import {
   hwVoiceLevel,
   resolveTextureHandle,
   syncHardwareSensors,
+  type HostUiApi,
 } from "../shared/pak_bridge.plain";
 
 export type Live2DMood =
@@ -3107,7 +3108,7 @@ function submitJsFallbackLayer(
           wgY[c00]! * cW[wb]! + wgY[c00 + 1]! * cW[wb + 1]! + wgY[c01]! * cW[wb + 2]! + wgY[c01 + 1]! * cW[wb + 3]! + dy * jacYy + baseOffY;
       }
       const blinkTex = slot.altTexHandles[1] >= 0 ? slot.altTexHandles[1] : texEyesBlink;
-      ui.setMesh(
+      ui.setMesh?.(
         eyeBlinkNodeId,
         blinkTex,
         wantSide === 1 ? eyeBlinkLeftBytes : eyeBlinkRightBytes,
@@ -3117,14 +3118,14 @@ function submitJsFallbackLayer(
   }
 
   if (mode === DEFORM_EYE_LASH && singleEyeWink && (d.flags & LAYER_FLAG_WINK_OVERLAY) !== 0) {
-    ui.setMesh(
+    ui.setMesh?.(
       slot.nodeId,
       tex,
       leftClosedWink ? eyeLashRightBytes : eyeLashLeftBytes,
     );
     slot.cleared = false;
   } else {
-    ui.setMesh(slot.nodeId, tex, slot.bytes);
+    ui.setMesh?.(slot.nodeId, tex, slot.bytes);
     slot.cleared = false;
   }
 

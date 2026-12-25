@@ -1,0 +1,78 @@
+{
+  "images/kazusa_hair_back.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_body.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_head_base.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_blush.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_eye_sclera.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_eye_iris.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_eye_lash.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_mouth_calm.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_hair_left.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_hair_right.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_hair_front.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_eyebrows.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_eyes_happy.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_eyes_blink.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_mouth_happy.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_mouth_surprised.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/kazusa_mouth_shy.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/particle_heart.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/particle_star.png": {
+    "psm": 5,
+    "linear": false
+  }
+}

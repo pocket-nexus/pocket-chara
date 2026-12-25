@@ -1,0 +1,90 @@
+{
+  "images/setsuna_hair_back.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_body.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_head_base.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_blush.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_eye_sclera.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_eye_iris.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_eye_lash.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_mouth_calm.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_hair_left.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_hair_right.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_hair_front.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_eyebrows.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_acc_hairpin_0.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_acc_hairpin_1.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_acc_hairpin_2.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_eyes_happy.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_eyes_blink.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_mouth_happy.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_mouth_surprised.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/setsuna_mouth_shy.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/particle_heart.png": {
+    "psm": 5,
+    "linear": false
+  },
+  "images/particle_star.png": {
+    "psm": 5,
+    "linear": false
+  }
+}

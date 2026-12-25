@@ -37,7 +37,7 @@ export const MIKA_MESH_ORDER: readonly MikaMeshKey[] = [
 export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   hairBack: {
     key: "hairBack",
-    texture: "mika_hair_back.png",
+    texture: "images/mika_hair_back.png",
     box: [0.06641, 0.11719, 0.93262, 1.0],
     vertexCount: 18,
     indexCount: 54,
@@ -47,7 +47,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   body: {
     key: "body",
-    texture: "mika_body.png",
+    texture: "images/mika_body.png",
     box: [0.17285, 0.61523, 0.82715, 1.0],
     vertexCount: 6,
     indexCount: 12,
@@ -56,7 +56,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   headBase: {
     key: "headBase",
-    texture: "mika_head_base.png",
+    texture: "images/mika_head_base.png",
     box: [0.29102, 0.16016, 0.70898, 0.70605],
     vertexCount: 9,
     indexCount: 24,
@@ -65,7 +65,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   blush: {
     key: "blush",
-    texture: "mika_blush.png",
+    texture: "images/mika_blush.png",
     box: [0.31818, 0.5, 0.68182, 0.625],
     vertexCount: 8,
     indexCount: 12,
@@ -74,7 +74,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   eyeSclera: {
     key: "eyeSclera",
-    texture: "mika_eye_sclera.png",
+    texture: "images/mika_eye_sclera.png",
     box: [0.30114, 0.41477, 0.69886, 0.56818],
     vertexCount: 8,
     indexCount: 12,
@@ -83,7 +83,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   eyeIris: {
     key: "eyeIris",
-    texture: "mika_eye_iris.png",
+    texture: "images/mika_eye_iris.png",
     box: [0.30114, 0.41477, 0.69886, 0.56818],
     vertexCount: 8,
     indexCount: 12,
@@ -92,7 +92,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   eyeLash: {
     key: "eyeLash",
-    texture: "mika_eye_lash.png",
+    texture: "images/mika_eye_lash.png",
     box: [0.30114, 0.41477, 0.69886, 0.56818],
     vertexCount: 12,
     indexCount: 24,
@@ -101,7 +101,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   mouth: {
     key: "mouth",
-    texture: "mika_mouth_calm.png",
+    texture: "images/mika_mouth_calm.png",
     box: [0.42045, 0.56818, 0.57955, 0.68182],
     vertexCount: 6,
     indexCount: 12,
@@ -110,7 +110,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   hairLeft: {
     key: "hairLeft",
-    texture: "mika_hair_left.png",
+    texture: "images/mika_hair_left.png",
     box: [0.26172, 0.16895, 0.44336, 0.76465],
     vertexCount: 6,
     indexCount: 12,
@@ -119,7 +119,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   hairRight: {
     key: "hairRight",
-    texture: "mika_hair_right.png",
+    texture: "images/mika_hair_right.png",
     box: [0.55664, 0.16895, 0.7373, 0.76562],
     vertexCount: 6,
     indexCount: 12,
@@ -128,7 +128,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   hairFront: {
     key: "hairFront",
-    texture: "mika_hair_front.png",
+    texture: "images/mika_hair_front.png",
     box: [0.24512, 0.11719, 0.75488, 0.57715],
     vertexCount: 6,
     indexCount: 12,
@@ -137,7 +137,7 @@ export const MIKA_ART_MESHES: Record<MikaMeshKey, ArtMeshSpec> = {
   },
   accessory: {
     key: "accessory",
-    texture: "mika_accessory.png",
+    texture: "images/mika_accessory.png",
     box: [0.26465, 0.03223, 0.73535, 0.39355],
     vertexCount: 12,
     indexCount: 18,

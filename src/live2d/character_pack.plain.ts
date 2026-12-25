@@ -564,11 +564,11 @@ export function createMikaDefaultPack(): CharacterPackSpec {
     });
     textureNames[i] = spec.texture;
   }
-  textureNames[TEX_SLOT_EYES_HAPPY] = "mika_eyes_happy.png";
-  textureNames[TEX_SLOT_EYES_BLINK] = "mika_eyes_blink.png";
-  textureNames[TEX_SLOT_MOUTH_HAPPY] = "mika_mouth_happy.png";
-  textureNames[TEX_SLOT_MOUTH_SURPRISED] = "mika_mouth_surprised.png";
-  textureNames[TEX_SLOT_MOUTH_SHY] = "mika_mouth_shy.png";
+  textureNames[TEX_SLOT_EYES_HAPPY] = "images/mika_eyes_happy.png";
+  textureNames[TEX_SLOT_EYES_BLINK] = "images/mika_eyes_blink.png";
+  textureNames[TEX_SLOT_MOUTH_HAPPY] = "images/mika_mouth_happy.png";
+  textureNames[TEX_SLOT_MOUTH_SURPRISED] = "images/mika_mouth_surprised.png";
+  textureNames[TEX_SLOT_MOUTH_SHY] = "images/mika_mouth_shy.png";
 
   return {
     id: "mika",
