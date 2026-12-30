@@ -1,6 +1,6 @@
 ---
 name: live2d-character-maker
-description: Create, visually QA, bake, preview, and deploy custom anime humanoid Live2D characters (`.l2d.pak`) and matched backgrounds (`.scene.pak`) to M5Stack StopWatch & Tab5 using Nano Banana 3 decomposition, Alpha-sorted PSM_T8 textures, and the PocketJS `OP.setMeshCage` ArtMesh rig. Use when the user wants to generate a new anime character from a prompt, replicate or convert an existing anime portrait/OC into a Live2D character, fix a broken character layer/hairpin/rig anchor, or deploy `.l2d.pak` + `.scene.pak` packs to hardware.
+description: Create, visually QA, bake, preview, and deploy custom anime humanoid Live2D characters (`.l2d.pak`) and matched backgrounds (`.scene.pak`) to M5Stack StopWatch & Tab5 using a pluggable image editor, Alpha-sorted PSM_T8 textures, and the PocketJS `OP.setMeshCage` ArtMesh rig. Use when the user wants to generate a new anime character from a prompt, replicate or convert an existing anime portrait/OC into a Live2D character, fix a broken character layer/hairpin/rig anchor, or deploy `.l2d.pak` + `.scene.pak` packs to hardware.
 ---
 
 # Live2D Character Maker (M5Stack StopWatch & Tab5)
@@ -15,9 +15,11 @@ Turn any anime humanoid concept (text prompt **or** an existing anime portrait/O
 ## Prerequisites Check
 
 Before starting, verify:
-1. Image generation path: `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) for `tools/nano-banana-decompose.mjs`, **or** the built-in `image-generator` subagent (Nano Banana) if direct shell API calls return `403 PERMISSION_DENIED`. When fanning out subagents, copy the approved master into `assets/raw/<slug>/<slug>_master.jpg` FIRST and pass that stable workspace path (keep concurrency <= 6–8 to avoid 503 bursts).
-2. Python 3 with `Pillow` (`python3 -c "import PIL"`) is installed.
+1. Choose a provider for `tools/decompose.mjs`. Nano Banana uses `--provider gemini` (default) with `GEMINI_API_KEY` or `GOOGLE_API_KEY`. GPT Image uses `--provider openai` with `OPENAI_API_KEY`. Other models use `--provider ./adapter.mjs`. See [the provider contract](../../docs/IMAGE_PROVIDERS.md). A layer editor needs `edit`, and a text-only generator can prepare just the master. Set `--vision-provider` with `--detect-rig` if the editor has no vision support.
+2. Python 3.10+ with `Pillow` (`python3 -c "import PIL"`) is installed.
 3. Choose a short lowercase ASCII slug `<slug>` (e.g. `deepseek`, `marin`, `rei`, `pocketjs`, max 23 chars) and a display name `<Display Name>`.
+
+When using a built-in image tool, add `--print-prompts` to the corresponding CLI command. This prints the prompts as JSON offline. Save the approved square master as `assets/raw/<slug>/<slug>_master.png` or `.jpg`. For each `layers[]` entry, edit that **same master** using its `prompt` and save `<slug>_<id>.png` in the same folder. Keep the specified flat background for the baker. Measure the rig manually or let the baker estimate it. Use separate folders for provider comparisons.
 
 ---
 
@@ -30,7 +32,7 @@ Generate the master portrait first (`--master-only`) so the user can approve the
 **Avoid stiff symmetrical passport busts**: prefer `--archetype three_quarter_charm` (default: 15–20° 3/4 shoulders, natural head tilt, asymmetrical hair & dangling accessories), `--archetype window_peek`, or `--archetype chibi_fullbody`:
 
 ```sh
-GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
+bun run decompose -- --provider <provider> \
   --name <slug> \
   --archetype three_quarter_charm \
   --prompt "<detailed anime description with expressive asymmetrical silhouette & accessories>" \
@@ -39,7 +41,7 @@ GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
 ```
 
 - `--chroma auto` picks `#FF00FF` magenta when the prompt mentions green/emerald/mint/teal hues so hair/eyes never collide with green screen.
-- `--spec <chara.spec.json>` supplies `{ name, displayName, archetype, prompt, chroma, expressive }` declaratively.
+- `--spec <chara.spec.json>` supplies `{ name, archetype, prompt, chroma, expressive }`. Explicit CLI options override these fields. Use a new `--name` to try a different provider on the same spec.
 - `--expressive` (default) also decomposes **independent `eyebrows`** (`DEFORM_EYEBROW`), **`expr_shock`** (wide comic shock eyes + open mouth), and **`expr_smug`** (half-lidded eyes + cheeky grin/smirk) within `.l2d.pak` v2's 16-layer / 24-texture budget.
 
 ### Option B: Existing Anime Portrait / Reference (`--master`)
@@ -47,7 +49,7 @@ If the user provides an image path or reference post:
 - If it is not a 1:1 bust-up on a flat solid chromakey background, pass `--normalize-master` (or generate a clean `#00FF00` bust-up master from the reference):
 
 ```sh
-GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
+bun run decompose -- --provider <provider> \
   --name <slug> \
   --master /path/to/portrait.png \
   --normalize-master \
@@ -55,7 +57,7 @@ GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
   --master-only
 ```
 
-**Checkpoint**: Inspect `assets/raw/<slug>/<slug>_master.jpg` before decomposing:
+**Checkpoint**: Inspect the saved `<slug>_master` portrait before decomposing:
 - Head & shoulders framed with clean top/left/right margins (~5–12% top headroom, zero cropped ears/ahoge/headband). Front or 3/4 glancing-back poses are both supported (3/4 poses set `restYaw` & `restRoll` in `<slug>_rig.json`).
 - Torso (`body`) and back hair (`hair_back`) extend cleanly flush to the **bottom edge (`y = 1.0`)** so the StopWatch `466×466` round stage has zero black gap at the bottom.
 - Pure flat chromakey background (`#00FF00` or `#FF00FF`) with zero soft white glow halo around shoulders/hair.
@@ -67,14 +69,17 @@ GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
 Decompose all 12 raw layers (`hair_back`, `body`, `head_base`, `hair_front`, `hair_sides`, `accessory`, `eyebrows`, `eyes_no_iris`, `eyes_closed`, `expr_happy`, `expr_shock`, `expr_smug`) with exact 1:1 pixel alignment:
 
 ```sh
-GEMINI_API_KEY="$GEMINI_API_KEY" bun run decompose -- \
+bun run decompose -- --provider <provider> \
   --name <slug> \
-  --chroma auto \
+  --chroma <green|magenta|cyan> \
   --detect-rig \
   --concurrency 4
 ```
 
 Optional flags:
+- `--skip-existing` resumes a partial run. Keep the master, name, directory and chroma unchanged. To switch models, select another `--provider` or `--model` before resuming.
+- `--usage-log dist/usage.jsonl` appends one usage record per successful response. A single layer uses one edit.
+- `--only body,eyes_closed,expr_shock` re-runs selected edits. Check that the neck extends under the chin, that resting eyelids curve down, and that the shocked eyes and mouth fit the original sockets. Keep the master's chroma color on every run.
 - `--no-hair-back`: very short-haired characters without flowing back hair.
 - `--no-accessory`: characters without headwear, animal ears, glasses, hairpins, earrings, or ahoge.
 

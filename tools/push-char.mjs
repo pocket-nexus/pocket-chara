@@ -18,7 +18,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { parseL2dPak } from "../src/live2d/character_pack.plain.ts";
+import { L2D_LAYER_COUNT, L2D_MAX_LAYERS, L2D_PAK_VERSION_V2, parseL2dPak } from "../src/live2d/character_pack.plain.ts";
 
 const STOPWATCH_STORAGE_OFFSET = "0xC10000";
 const STOPWATCH_STORAGE_SIZE = 0x3f0000; // 4,128,768 bytes (matches partitions.csv)
@@ -90,7 +90,8 @@ function printInspection(filePath) {
       `r=(${pack.rig.headRx.toFixed(3)}, ${pack.rig.headRy.toFixed(3)}) neckY=${pack.rig.neckY.toFixed(3)} ` +
       `accStyle=${pack.rig.accStyle}`,
   );
-  console.log(`Geometry:  ${activeMeshes.length}/12 active layers, ${totalVerts} verts, ${totalTris} tris`);
+  const maxLayers = pack.version === L2D_PAK_VERSION_V2 ? L2D_MAX_LAYERS : L2D_LAYER_COUNT;
+  console.log(`Geometry:  ${activeMeshes.length}/${maxLayers} active layers, ${totalVerts} verts, ${totalTris} tris`);
   console.log(`Textures:  ${textures.length} entries`);
   for (const t of textures) {
     const psmName =

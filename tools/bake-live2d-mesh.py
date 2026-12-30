@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bake Nano Banana 3 decomposed Live2D character layers into:
+Bake decomposed Live2D character layers into:
   1. Tight-cropped, power-of-two PocketJS textures (1x StopWatch + @2x Tab5)
      using fast ESP32-S3 formats (PSM_4444 / PSM_8888, linear: false).
   2. Pruned, non-transparent-only 2D triangulated ArtMeshes (`src/live2d/mika_meshes.ts`)
@@ -1715,7 +1715,7 @@ def main():
     mouth_box = tuple(float(x) for x in cfg["mouthBox"])
     blush_box = tuple(float(x) for x in cfg["blushBox"])
 
-    eye_mode_label = "Nano Banana semantic (`eyes_no_iris`)" if raw_no_iris is not None else "fallback anatomy heuristic"
+    eye_mode_label = "semantic (`eyes_no_iris`)" if raw_no_iris is not None else "fallback anatomy heuristic"
     print(f"3. Extracting eyes ({eye_mode_label}), mouths, blush & expressions...")
     raw_head_resized = raw_head.resize((W, H), Image.Resampling.LANCZOS) if raw_head.size != (W, H) else raw_head
     eye_sclera, eye_iris, eye_lash, eye_metrics = make_sclera_iris_lash(

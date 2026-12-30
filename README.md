@@ -1,6 +1,6 @@
 # Pocket Chara
 
-Multi-character, **Nano Banana 3** layered Live2D interactive anime companion & creator toolkit for **M5Stack StopWatch (ESP32-S3)** and **M5Stack Tab5 (ESP32-P4)**, built on:
+Multi-character Live2D anime companion & creator toolkit with pluggable image generation and editing for **M5Stack StopWatch (ESP32-S3)** and **M5Stack Tab5 (ESP32-P4)**, built on:
 
 - **Perceus-UI v1 / QuickJS-Oxide** (`Eric-Song-Nop/quickjs-oxide` @ `feat/pocket-chara`, based on `pocket-nexus/quickjs-oxide` PR #212 + `OP.setMesh`)
 - **PocketJS** (`Eric-Song-Nop/pocketjs` @ `feat/pocket-chara`, with `OP.setMesh`, dual-core ESP32-S3 `pocket_render_lanes`, fixed-point `TEX_TRI`, and batched ESP32-P4 `render-ppa`)
@@ -21,9 +21,9 @@ Multi-character, **Nano Banana 3** layered Live2D interactive anime companion & 
   - **StopWatch (`programs/stopwatch/`)**: dual-core `pocket_render_lanes` 100% bit-exact `1×1` SWAR `RGBA4444` software rasterization + 466px circular bezel chord clipping (**22.6–27.9 FPS** steady-state, `slow=0`), bottom-flush `376×376` round-bezel stage (zero bottom black bar), zero-slop raw touch follow, BMI270 IMU, haptics, and an **on-demand Wi-Fi SoftAP** (`M5StopWatch-L2D-XXXX` -> `http://192.168.4.1`) for phone/desktop `.l2d.pak` uploads without burning Wi-Fi SRAM during normal rendering.
   - **Tab5 (`programs/tab5/`)**: `640×360` dual-lane PPA rendering with ESP32-P4 hardware **PPA SRM 2× bilinear-filtered upscaling + 90° rotation** to the full `1280×720` MIPI-DSI panel, collapsible right-side Studio menu with centered full-screen stage, and **real-time front-camera face tracking** (`SC202CS` MIPI-CSI + hardware 24 MHz Clock Router XCLK + LUT grey-world WB + `espressif/human_face_detect` `ESPDET_PICO_224_224_FACE`, **~16–19.4 FPS** with live AI face tracking).
 - **Character Creation CLI + Agent Skill**:
-  - [`tools/nano-banana-decompose.mjs`](tools/nano-banana-decompose.mjs): text-to-character (`--prompt`) or existing portrait (`--master` + `--normalize-master`), parallel layer decomposition, single-layer re-roll (`--only`), auto-chroma selection, and Vision auto-rigging (`--detect-rig`).
+  - [`tools/decompose.mjs`](tools/decompose.mjs) generates portraits, edits individual layers and optionally detects rig anchors. Use Gemini, GPT Image or [a local adapter](docs/IMAGE_PROVIDERS.md) with the same baker.
   - [`tools/bake-live2d-mesh.py`](tools/bake-live2d-mesh.py): adaptive chromakeying, semantic eye/mouth extraction, pruned ArtMesh baking, QA contact sheets, and `.l2d.pak` packing.
-  - [`skills/live2d-character-maker/SKILL.md`](skills/live2d-character-maker/SKILL.md): Agent Skill guiding any Coding Agent end-to-end through character generation, decomposition, QA, simulation, and hardware upload (bring your own `GEMINI_API_KEY`).
+  - [`skills/live2d-character-maker/SKILL.md`](skills/live2d-character-maker/SKILL.md) covers generation, decomposition, QA, simulation, and hardware upload.
 - **Dual-Device, Dual-Engine Web Simulator (`tools/sim/`)**:
   - Switch between **StopWatch (466×466)** and **Tab5 (640×360)**, **QuickJS-Oxide WASM (`.oxc`)** and **Browser JS**, auto-discover local `.l2d.pak` packs, or drag-and-drop any `.l2d.pak` file to hot-load live.
 
@@ -49,32 +49,70 @@ bun run sim
 
 ## Create & Deploy a New Anime Character
 
-Bring your own `GEMINI_API_KEY` (or load [`skills/live2d-character-maker/SKILL.md`](skills/live2d-character-maker/SKILL.md) in your Coding Agent):
+Choose a provider for `bun run decompose`. Set its key in the environment when needed. The image provider handles optional `--detect-rig` requests by default. Use `--vision-provider` to choose a different one.
+
+| Provider | Key | Image model | Vision model |
+| --- | --- | --- | --- |
+| `--provider gemini` (default) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `gemini-nano-banana-3` | `gemini-3.5-flash-lite` |
+| `--provider openai` | `OPENAI_API_KEY` | [`gpt-image-2.6-sunburst`](https://developers.openai.com/api/docs/models/gpt-image-2.6-sunburst) | `gpt-5-mini` |
+| `--provider ./adapter.mjs` | Adapter-defined | Adapter-defined | Optional |
+
+Override the defaults with `--model` and `--vision-model`. Use `--print-prompts` for keyless manual generation or `--usage-log dist/usage.jsonl` to record provider-reported tokens. See [the adapter contract and cost example](docs/IMAGE_PROVIDERS.md) for supported formats, mixing models and estimating the cost of retries. The previous `tools/nano-banana-decompose.mjs` entry point still works.
+
+### Try GPT Image on one layer
+
+The [PocketJS expression comparison](docs/pocketjs-gpt-image.png) shows the bundled Nano Banana layers on the left of each pair and GPT Image on the right. Both use the same portrait and rig. We made 12 layers with the built-in GPT Image tool and retried three of them to fix neck overlap, closed eyelids and the shocked expression. Both device packs passed CRC checks and browser preview. The CLI's OpenAI requests were tested with simulated responses.
+
+This uses the bundled PocketJS portrait and a separate output directory. Add `--print-prompts` to print JSON without an API key, network calls or file writes.
+
+```sh
+bun run decompose -- --provider openai --quality medium --name pocketjs-gpt \
+  --master assets/raw/pocketjs/pocketjs_master.jpg --chroma green \
+  --only eyes_no_iris --out dist/pocketjs-gpt/raw
+```
+
+The first edit should preserve the full portrait and erase just the irises. Each of the 12 layers uses a separate edit of the same master. The next command uses `--skip-existing` to finish the pack without paying for that first layer twice. Reuse the original rig **only** when the portrait is unchanged.
+
+```sh
+bun run decompose -- --provider openai --quality medium --name pocketjs-gpt \
+  --chroma green --out dist/pocketjs-gpt/raw --skip-existing
+
+bun run bake:character -- --raw-dir dist/pocketjs-gpt/raw --name pocketjs-gpt \
+  --display-name "PocketJS GPT" --rig assets/raw/pocketjs/pocketjs_rig.json \
+  --out-dir dist/pocketjs-gpt/baked --chroma green
+bun run push:char -- --inspect dist/pocketjs-gpt/baked/pocketjs-gpt-stopwatch.l2d.pak
+```
+
+Inspect `preview_composite.png` and the eye and mouth textures before deploying. If a turn exposes a gap below the jaw, re-roll `--only body` with more neck overlap. Keep shocked eyes and the open mouth inside the original rig boxes. See the [character maker guide](skills/live2d-character-maker/SKILL.md) for visual checks and manual generation.
+
+### Generate a new character
+
+Use a fresh slug or output directory. The CLI reuses an existing master. Add `--master-only` to inspect a newly generated portrait before paying for all layers.
 
 ```sh
 # 1. Generate (or normalize --master img.png) and decompose in parallel
-GEMINI_API_KEY=your_key bun run decompose -- \
-  --name sora \
+bun run decompose -- \
+  --name nova \
   --prompt "Cyberpunk anime girl with twin-tail indigo hair, amber eyes, white tech jacket" \
   --chroma auto \
   --detect-rig
 
 # 2. Bake ArtMeshes + QA previews + StopWatch (@1x) & Tab5 (@2x) .l2d.pak files
 bun run bake:character -- \
-  --raw-dir assets/raw/sora \
-  --name sora \
-  --display-name "Sora" \
-  --out-dir assets/characters/sora
+  --raw-dir assets/raw/nova \
+  --name nova \
+  --display-name "Nova" \
+  --out-dir assets/characters/nova
 
 # 3. Inspect .l2d.pak integrity & metrics
-bun run push:char -- --inspect assets/characters/sora/sora-stopwatch.l2d.pak
+bun run push:char -- --inspect assets/characters/nova/nova-stopwatch.l2d.pak
 
 # 4a. Push over on-demand Wi-Fi SoftAP (tap Upload on StopWatch first)
-bun run push:char -- --pak assets/characters/sora/sora-stopwatch.l2d.pak --url http://192.168.4.1
+bun run push:char -- --pak assets/characters/nova/nova-stopwatch.l2d.pak --url http://192.168.4.1
 
 # 4b. Or pack & flash directly to the StopWatch / Tab5 `storage` partition over USB
 bun run push:char -- --usb --port /dev/cu.usbmodem101 \
-  --paks assets/characters/pocketjs/pocketjs-stopwatch.l2d.pak assets/characters/sora/sora-stopwatch.l2d.pak
+  --paks assets/characters/pocketjs/pocketjs-stopwatch.l2d.pak assets/characters/nova/nova-stopwatch.l2d.pak
 ```
 
 ## Building & Flashing Firmware (ESP-IDF v6.2+)
