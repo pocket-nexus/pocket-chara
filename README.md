@@ -21,7 +21,7 @@ Multi-character Live2D anime companion & creator toolkit with pluggable image ge
   - **StopWatch (`programs/stopwatch/`)**: dual-core `pocket_render_lanes` 100% bit-exact `1×1` SWAR `RGBA4444` software rasterization + 466px circular bezel chord clipping (**22.6–27.9 FPS** steady-state, `slow=0`), bottom-flush `376×376` round-bezel stage (zero bottom black bar), zero-slop raw touch follow, BMI270 IMU, haptics, and an **on-demand Wi-Fi SoftAP** (`M5StopWatch-L2D-XXXX` -> `http://192.168.4.1`) for phone/desktop `.l2d.pak` uploads without burning Wi-Fi SRAM during normal rendering.
   - **Tab5 (`programs/tab5/`)**: `640×360` dual-lane PPA rendering with ESP32-P4 hardware **PPA SRM 2× bilinear-filtered upscaling + 90° rotation** to the full `1280×720` MIPI-DSI panel, collapsible right-side Studio menu with centered full-screen stage, and **real-time front-camera face tracking** (`SC202CS` MIPI-CSI + hardware 24 MHz Clock Router XCLK + LUT grey-world WB + `espressif/human_face_detect` `ESPDET_PICO_224_224_FACE`, **~16–19.4 FPS** with live AI face tracking).
 - **Character Creation CLI + Agent Skill**:
-  - [`tools/decompose.mjs`](tools/decompose.mjs) generates portraits, edits individual layers and optionally detects rig anchors. Use Gemini, GPT Image or [a local adapter](docs/IMAGE_PROVIDERS.md) with the same baker.
+  - [`tools/decompose.mjs`](tools/decompose.mjs) generates portraits, edits individual layers or [cuts 12 layers from one edited grid](docs/IMAGE_PROVIDERS.md#one-edit-for-12-layers). Use Gemini, GPT Image or [a local adapter](docs/IMAGE_PROVIDERS.md) with the same baker.
   - [`tools/bake-live2d-mesh.py`](tools/bake-live2d-mesh.py): adaptive chromakeying, semantic eye/mouth extraction, pruned ArtMesh baking, QA contact sheets, and `.l2d.pak` packing.
   - [`skills/live2d-character-maker/SKILL.md`](skills/live2d-character-maker/SKILL.md) covers generation, decomposition, QA, simulation, and hardware upload.
 - **Dual-Device, Dual-Engine Web Simulator (`tools/sim/`)**:
@@ -58,6 +58,21 @@ Choose a provider for `bun run decompose`. Set its key in the environment when n
 | `--provider ./adapter.mjs` | Adapter-defined | Adapter-defined | Optional |
 
 Override the defaults with `--model` and `--vision-model`. Use `--print-prompts` for keyless manual generation or `--usage-log dist/usage.jsonl` to record provider-reported tokens. See [the adapter contract and cost example](docs/IMAGE_PROVIDERS.md) for supported formats, mixing models and estimating the cost of retries. The previous `tools/nano-banana-decompose.mjs` entry point still works.
+
+### Try a 12-layer grid offline
+
+This example cuts a [real GPT Image result](docs/pocketjs-atlas.png) and reuses the original PocketJS rig. Activate a Python 3.10+ environment with Pillow. No credentials or network access are needed.
+
+```sh
+bun run decompose -- --name pocketjs-sheet --chroma green \
+  --master assets/raw/pocketjs/pocketjs_master.jpg --from-atlas docs/pocketjs-atlas.png \
+  --out dist/pocketjs-sheet/raw
+bun run bake:character -- --name pocketjs-sheet --display-name "PocketJS Sheet" \
+  --raw-dir dist/pocketjs-sheet/raw --rig assets/raw/pocketjs/pocketjs_rig.json \
+  --out-dir dist/pocketjs-sheet/baked --chroma green
+```
+
+Open `dist/pocketjs-sheet/baked/preview_composite.png`. To generate a new sheet in a fresh directory, use `--atlas` with an image editor. The [grid workflow and cost comparison](docs/IMAGE_PROVIDERS.md#one-edit-for-12-layers) cover the resolution trade-off and individual repairs. Separate layer edits remain the default.
 
 ### Try GPT Image on one layer
 

@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs as parseOptions } from "node:util";
+import { buildAtlas, checkAtlasDestination, decomposeAtlas } from "./decompose/atlas.mjs";
 import { masterPlan, missingLayers, readImage, saveImage } from "./decompose/images.mjs";
 import { buildPrompts, chooseChroma, CHROMA_SPECS, RIG_PROMPT } from "./decompose/prompts.mjs";
 import { DEFAULT_PROVIDER, loadProviders, providerURL } from "./decompose/provider.mjs";
@@ -18,6 +19,8 @@ const HELP = `Usage: bun run decompose -- --name <slug> [options]
   --archetype <name>                Portrait composition
   --normalize-master                Edit the supplied portrait before decomposition
   --master-only                     Stop after preparing the portrait
+  --atlas                           Edit a 4×3 grid once, then cut 12 layers locally
+  --from-atlas <file>               Cut an existing grid offline with the same master
   --only <ids>                      Comma-separated layer IDs to re-roll
   --skip-existing                   Resume using the same master, editing only missing layers
   --no-hair-back | --no-accessory   Omit optional pieces
@@ -43,7 +46,7 @@ function parseArgs(argv) {
       prompt: string, archetype: string, chroma: string, master: string, only: string,
       out: string, concurrency: string, "normalize-master": flag, "master-only": flag,
       "print-prompts": flag, "skip-existing": flag, "detect-rig": flag, "no-accessory": flag, "no-hair-back": flag,
-      expressive: flag, "no-expressive": flag,
+      expressive: flag, "no-expressive": flag, atlas: flag, "from-atlas": string,
     },
   });
   for (const [key, value] of Object.entries(values)) {
@@ -70,12 +73,20 @@ function parseArgs(argv) {
   if (values["skip-existing"] && (values.only || values["normalize-master"])) {
     throw new Error("Use --skip-existing separately from --only and --normalize-master.");
   }
+  const atlas = values.atlas || Boolean(values["from-atlas"]);
+  const expressive = values["no-expressive"] ? false : values.expressive ?? spec.expressive ?? true;
+  if (atlas) {
+    const conflict = ["only", "skip-existing", "normalize-master", "master-only", "no-accessory",
+      "no-hair-back", "no-expressive", "detect-rig"].find((key) => values[key]);
+    if (conflict) throw new Error(`Atlas mode cannot be combined with --${conflict}.`);
+    if (!expressive) throw new Error("Atlas mode requires --expressive for all 12 layers.");
+  }
   return {
     name, provider, chroma, concurrency,
     prompt: values.prompt ?? spec.prompt ??
       "Cheerful original anime girl companion, pearl-silver hair with lavender shadows, sapphire-violet eyes, midnight-navy and white cyber-sailor collar with coral-pink ribbon tie, cat-ear headband",
     archetype: values.archetype ?? spec.archetype ?? "three_quarter_charm",
-    expressive: values["no-expressive"] ? false : values.expressive ?? spec.expressive ?? true,
+    expressive, atlas, fromAtlas: values["from-atlas"],
     master: values.master,
     normalizeMaster: values["normalize-master"],
     masterOnly: values["master-only"],
@@ -113,7 +124,7 @@ async function runPool(items, concurrency, worker) {
 }
 
 function usageLogger(opts) {
-  if (!opts.usageLog) return () => {};
+  if (!opts.usageLog || opts.fromAtlas) return () => {};
   mkdirSync(path.dirname(opts.usageLog), { recursive: true });
   appendFileSync(opts.usageLog, ""); // Check writability before starting billed requests.
   return (operation, id, model, usage) => {
@@ -142,24 +153,30 @@ export async function decompose(argv, env = process.env) {
   const opts = parseArgs(argv);
   const plan = masterPlan(opts);
   const chroma = chooseChroma(opts.chroma, opts.prompt);
-  const prompts = buildPrompts(opts, chroma);
+  const atlas = opts.atlas ? buildAtlas(chroma) : null;
+  if (atlas && !opts.printPrompts && plan.action !== "reuse") {
+    throw new Error("Atlas mode needs an existing --master or cached portrait.");
+  }
+  const prompts = atlas ? { master: null, layers: [] } : buildPrompts(opts, chroma);
   const master = plan.action === "reuse" ? null : prompts.master;
   const layers = opts.skipExisting ? missingLayers(opts, plan, prompts.layers) : prompts.layers;
   if (opts.printPrompts) {
-    console.log(JSON.stringify({ name: opts.name, chroma, master, layers }, null, 2));
+    const edits = atlas ? { atlas } : { layers };
+    console.log(JSON.stringify({ name: opts.name, chroma, master, ...edits }, null, 2));
     return;
   }
 
+  if (atlas) checkAtlasDestination(opts, atlas);
   const { images, rig } = await loadProviders(opts, env, {
     generate: plan.action === "generate",
-    edit: plan.action === "edit" || layers.length > 0,
+    edit: plan.action === "edit" || layers.length > 0 || (opts.atlas && !opts.fromAtlas),
   });
   const model = images?.model ?? opts.model ?? opts.provider;
   const logUsage = usageLogger(opts);
   mkdirSync(opts.outDir, { recursive: true });
 
-  async function render(operation, id, prompt, image) {
-    const result = await images[operation]({ id, prompt, image });
+  async function render(operation, id, prompt, image, size) {
+    const result = await images[operation]({ id, prompt, image, size });
     logUsage(operation, id, model, result.usage);
     return saveImage(path.join(opts.outDir, `${opts.name}_${id}`), result.bytes);
   }
@@ -196,16 +213,18 @@ export async function decompose(argv, env = process.env) {
     return;
   }
 
-  if (layers.length === 0) {
+  if (atlas) {
+    await decomposeAtlas(opts, plan, atlas, env, render);
+  } else if (layers.length === 0) {
     console.log("All requested layers are present. No image requests needed.");
   } else {
     const count = layers.length === 1 ? "1 layer" : `${layers.length} layers`;
     console.log(`Decomposing ${count} via ${model} (concurrency=${opts.concurrency}, chroma=${chroma})...`);
+    await runPool(layers, opts.concurrency, async ({ id, prompt }, idx) => {
+      const file = await render("edit", id, prompt, portrait);
+      console.log(`  [${idx + 1}/${layers.length}] Saved ${file}`);
+    });
   }
-  await runPool(layers, opts.concurrency, async ({ id, prompt }, idx) => {
-    const file = await render("edit", id, prompt, portrait);
-    console.log(`  [${idx + 1}/${layers.length}] Saved ${file}`);
-  });
   console.log(
     `Next run: python3 tools/bake-live2d-mesh.py --raw-dir "${opts.outDir}" --name "${opts.name}" --out-dir "assets/characters/${opts.name}" --chroma "${chroma}"`,
   );

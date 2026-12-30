@@ -20,7 +20,7 @@ export function readImage(file) {
   return Object.freeze({ mimeType: imageFormat(bytes).mimeType, data: bytes.toString("base64") });
 }
 
-function findImage(stem) {
+export function findImage(stem) {
   return extensions.map((ext) => stem + ext).find(existsSync);
 }
 

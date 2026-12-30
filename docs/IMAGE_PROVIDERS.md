@@ -23,6 +23,49 @@ bun run decompose -- --provider openai --quality high --name trial --chroma gree
 - Reuse the same name, output directory, original master and chroma color. Use a new name or directory for different artwork. The CLI preserves an existing master and rejects a conflicting reference. `--skip-existing` checks for local files, not visual quality or changes to your prompts. Use `--only` separately for deliberate replacements. A regular run edits every enabled layer again.
 - To select another vision model for rig detection, add `--detect-rig --vision-provider openai --vision-model gpt-5-mini`. Both providers must have credentials if both are used. Omit `--detect-rig` to use a local rig or the baker's estimate.
 
+## One edit for 12 layers
+
+`--atlas` tiles a square portrait on a 1536×1152 black grid, sends the whole grid to `edit()` once and cuts the response into ordinary raw layers. It retains the full-resolution master for eyes, mouths, rigging and later repairs. Use an existing portrait with the selected chroma background, a fresh output directory and Python 3.10+ with Pillow. Set `PYTHON` to the interpreter path if needed.
+
+```sh
+# One billable edit. For Gemini, use --provider gemini and omit --quality.
+bun run decompose -- --name trial --chroma green --atlas \
+  --provider openai --quality medium --master assets/raw/pocketjs/pocketjs_master.jpg \
+  --out dist/grid/raw --usage-log dist/grid/usage.jsonl
+
+# Optional repair after inspection. This bills one edit of the original master.
+bun run decompose -- --name trial --chroma green --only head_base \
+  --provider openai --quality medium --out dist/grid/raw --usage-log dist/grid/usage.jsonl
+```
+
+For a manual run, create the input below, edit `grid.png` with the exported `atlas.prompt` and save the entire response. Use the [offline example](../README.md#try-a-12-layer-grid-offline) with `--from-atlas <response>` to cut it and bake both device packs. You can try that example immediately with [the PocketJS sheet](pocketjs-atlas.png).
+
+```sh
+python3 tools/decompose/atlas.py template assets/raw/pocketjs/pocketjs_master.jpg > grid.png
+node tools/decompose.mjs --name trial --chroma green --atlas --print-prompts
+```
+
+| Row | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| Top | `hair_back` | `body` | `head_base` | `hair_front` |
+| Middle | `hair_sides` | `accessory` | `eyebrows` | `eyes_no_iris` |
+| Bottom | `eyes_closed` | `expr_happy` | `expr_shock` | `expr_smug` |
+
+The layout requires all 12 expressive layers. Keep normalization, rig detection, `--only` and `--skip-existing` in separate runs. The CLI rejects existing destination layers and saves the paid response as `<name>_atlas.*` before splitting. The splitter checks the aspect ratio and thin black dividers. If those checks fail, inspect the saved sheet and import a corrected copy with `--from-atlas`. There is no billable fallback. A valid grid can still contain incorrect artwork.
+
+**What worked in the trial.** A free-form sheet without the prefilled grid enlarged sparse parts and obscured the eyes. With the final prompt and a prefilled grid, one edit per character gave usable PocketJS and DeepSeek packs with their existing rigs. Each returned image measured 1448×1086. Trimming the grid left 358×358 per cell. Both passed CRC checks and browser previews with eight expressions and eight gaze directions. Earlier experiments included a duplicated hairpin and a smile left on the blank face. Inspect those areas, flyaway hair, thin brows and the neck at extreme turns. Full-size, separate edits preserve more detail.
+
+### Estimated cost with an existing portrait
+
+Standard USD estimates per character. The numbers use the same single-layer assumptions as the [cost example below](#pocketjs-cost-example). The grid input budget is 2,000 uncached image tokens plus 640 text tokens for a 2,557-character prompt. Both final samples used the built-in image tool. API requests were tested with recorded images and simulated responses. These are planning figures, excluding prompt development, rig detection and new master art.
+
+| Editor | 12 separate edits | 15 with retries | 1 grid | 1 grid + 1 separate repair | 2 full grids | Savings vs 12 for 1 grid |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT Image 2.6 medium | $0.62964 | $0.78705 | $0.05961 | $0.11208 | $0.11922 | 90.5% |
+| Nano Banana 3 | $0.42480 | $0.53100 | $0.05436 | $0.08976 | $0.10872 | 87.2% |
+
+The [OpenAI calculator](https://developers.openai.com/api/docs/guides/image-generation#calculating-costs) estimates 1,347 output tokens for the 1536×1152 API grid at medium quality. At [standard rates](https://developers.openai.com/api/docs/pricing#image-generation), output costs $0.04041 and inputs add $0.01920. An extra 1,000 image input tokens adds $0.008 per grid. [Nano Banana 3 at 4:3](https://aistudio.google.com/docs/image-generation#aspect-ratios-and-image-size) uses 1,680 output tokens for a 2K grid (2336×1752). [Google's rates](https://aistudio.google.com/docs/pricing#gemini-nano-banana-3) give $0.05040 plus $0.00396 for inputs, before any text or thinking output.
+
 ## Built-in adapters
 
 CLI flags `--model` and `--vision-model` override the environment. The image provider defaults to `gemini`. The old `tools/nano-banana-decompose.mjs` command calls the same CLI.
@@ -32,7 +75,7 @@ CLI flags `--model` and `--vision-model` override the environment. The image pro
 | [Gemini](../tools/decompose/providers/gemini.mjs) | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `GEMINI_IMAGE_MODEL` or legacy `NANO_BANANA_MODEL` | `GEMINI_VISION_MODEL` |
 | [OpenAI](../tools/decompose/providers/openai.mjs) | `OPENAI_API_KEY` | `OPENAI_IMAGE_MODEL` | `OPENAI_VISION_MODEL` |
 
-For GPT Image 2.6, `--quality` accepts `low`, `medium`, `high`, `xhigh`, `max` or `auto`. Omitting the flag leaves quality to the model. OpenAI requests an opaque 1024×1024 PNG. Gemini uses the image model's default resolution and format. The default Gemini vision model is `gemini-3.5-flash-lite`, the [replacement for the old 2.5 Flash alias](https://aistudio.google.com/docs/deprecations#gemini-2.5-flash-models).
+For GPT Image 2.6, `--quality` accepts `low`, `medium`, `high`, `xhigh`, `max` or `auto`. Omitting the flag leaves quality to the model. OpenAI requests an opaque 1024×1024 PNG for a single image or 1536×1152 for a grid. Gemini uses the model defaults for single images and requests 2K at 4:3 for grids. The default Gemini vision model is `gemini-3.5-flash-lite`, the [replacement for the old 2.5 Flash alias](https://aistudio.google.com/docs/deprecations#gemini-2.5-flash-models).
 
 ## Add a model without modifying the project
 
@@ -43,10 +86,10 @@ Export a default factory that takes `{ env, model, visionModel, quality }` and r
 | Method | Called for | Return value |
 | --- | --- | --- |
 | `generate({ id, prompt })` | A new master from text | `{ bytes, usage? }` |
-| `edit({ id, prompt, image })` | Normalization or a layer of an existing master | `{ bytes, usage? }` |
+| `edit({ id, prompt, image, size })` | Normalization, a single layer or a grid | `{ bytes, usage? }` |
 | `vision({ id, prompt, image })` | Optional rig detection | `{ text, usage? }` with JSON text |
 
-`id` is `master`, a layer name such as `hair_front`, or `rig`. The immutable `image` contains a `mimeType` and raw base64 string `data`. Every layer receives the same master. `bytes` is a Buffer or Uint8Array containing one complete square PNG, JPEG or WebP. Keep the full canvas, original registration and requested chroma background. If a previous extension would take precedence in the baker, the CLI retains that file with a `.previous` suffix. Only include non-sensitive, JSON-serializable usage counters in `usage`.
+`id` is `master`, a layer name such as `hair_front`, `atlas` or `rig`. The immutable `image` contains a `mimeType` and raw base64 string `data`. Individual edits receive the same square master. For `id === "atlas"`, the input is the prefilled 4:3 grid and `size` is the suggested output size `"1536x1152"`. Keep the 4:3 aspect ratio even if the provider uses a different resolution. `bytes` is a Buffer or Uint8Array containing one complete PNG, JPEG or WebP. Keep the full canvas, original registration and requested chroma background. If a previous extension would take precedence in the baker, the CLI retains that file with a `.previous` suffix. Only include non-sensitive, JSON-serializable usage counters in `usage`.
 
 For example, this edit-only adapter assumes a local HTTP server that accepts the JSON shown below and responds with image bytes. Adjust the request and response to match your server.
 
@@ -55,11 +98,11 @@ For example, this edit-only adapter assumes a local HTTP server that accepts the
 export default function createEditor({ model, quality }) {
   return {
     model,
-    async edit({ id, prompt, image }) {
+    async edit({ id, prompt, image, size }) {
       const response = await fetch("http://127.0.0.1:8188/edit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, quality, id, prompt, image }),
+        body: JSON.stringify({ model, quality, id, prompt, image, size }),
       });
       if (!response.ok) throw new Error(`Editor returned ${response.status}`);
       return { bytes: new Uint8Array(await response.arrayBuffer()) };

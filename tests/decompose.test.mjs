@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -313,4 +314,103 @@ test("resume rejects orphaned layers and incompatible options before generating 
   await expect(run(["--provider", "openai", "--skip-existing"])).rejects.toThrow("matching local master");
   await expect(run(["--provider", "openai", "--skip-existing", "--only", "body"])).rejects.toThrow("--only");
   expect(calls).toHaveLength(0);
+});
+
+const atlasMaster = "assets/raw/pocketjs/pocketjs_master.jpg";
+const atlasFixture = "docs/pocketjs-atlas.png";
+const atlasLayers = [
+  "hair_back", "body", "head_base", "hair_front",
+  "hair_sides", "accessory", "eyebrows", "eyes_no_iris",
+  "eyes_closed", "expr_happy", "expr_shock", "expr_smug",
+];
+
+test("atlas prompt export gives one chroma-aware plan in cut order without running any adapter", async () => {
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await run(["--atlas", "--provider", "./missing.mjs", "--chroma", "cyan", "--print-prompts"], {});
+    const plan = JSON.parse(log.mock.calls[0][0]);
+    expect(plan.master).toBeNull();
+    expect(plan.layers).toBeUndefined();
+    expect(plan.atlas).toMatchObject({ id: "atlas", columns: 4, rows: 3, size: "1536x1152", layers: atlasLayers });
+    expect(plan.atlas.prompt).toContain("#00FFFF");
+    expect(plan.atlas.prompt).not.toContain("green");
+    expect(readdirSync(dir)).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test("atlas mode refuses missing masters, conflicting flags, existing art or missing Python before billing", async () => {
+  const args = ["--provider", "openai", "--atlas"];
+  await expect(run(args)).rejects.toThrow("--master");
+  for (const flag of ["--only=body", "--no-accessory", "--no-expressive", "--skip-existing",
+    "--detect-rig", "--master-only", "--normalize-master", "--no-hair-back"]) {
+    await expect(run([...args, "--master", atlasMaster, flag])).rejects.toThrow("Atlas mode");
+  }
+  await expect(run([...args, "--master", atlasMaster], { ...openai, PYTHON: file("missing") })).rejects.toThrow("PYTHON");
+  writeFileSync(file("body.jpg"), readFileSync(atlasMaster));
+  await expect(run(args)).rejects.toThrow("fresh --out");
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+// Only the end-to-end atlas tests need the same Pillow installation as the baker.
+const python = process.env.PYTHON || "python3";
+const atlasTest = test.skipIf(spawnSync(python, ["-c", "from PIL import Image"]).status !== 0);
+
+for (const provider of ["openai", "gemini"]) {
+  atlasTest(`${provider} receives one landscape grid and logs one edit for 12 cut layers`, async () => {
+    const sheet = readFileSync(atlasFixture);
+    const data = sheet.toString("base64");
+    const usage = file("usage.jsonl");
+    fetchMock.mockResolvedValueOnce(Response.json(provider === "openai"
+      ? { data: [{ b64_json: data }] }
+      : { candidates: [{ content: { parts: [{ inlineData: { data } }] } }] }));
+    const args = ["--provider", provider, "--atlas", "--master", atlasMaster, "--usage-log", usage];
+    const env = { ...openai, GEMINI_API_KEY: "test", PYTHON: python };
+    await run(args, env);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    const body = JSON.parse(init.body);
+    let input;
+    if (provider === "openai") {
+      expect(url).toEndWith("/images/edits");
+      expect(body.size).toBe("1536x1152");
+      input = body.images[0].image_url.split(",")[1];
+    } else {
+      expect(body.generationConfig.imageConfig).toEqual({ aspectRatio: "4:3", imageSize: "2K" });
+      input = body.contents[0].parts[0].inlineData.data;
+    }
+    const grid = Buffer.from(input, "base64");
+    expect([grid.readUInt32BE(16), grid.readUInt32BE(20)]).toEqual([1536, 1152]);
+    expect(readFileSync(file("master.jpg"))).toEqual(readFileSync(atlasMaster));
+    expect(readFileSync(file("atlas.png"))).toEqual(sheet);
+    expect(JSON.parse(readFileSync(usage, "utf8"))).toMatchObject({ id: "atlas", operation: "edit", provider });
+    for (const id of atlasLayers) {
+      const tile = readFileSync(file(id + ".png"));
+      expect([tile.readUInt32BE(16), tile.readUInt32BE(20)]).toEqual([358, 358]);
+    }
+    await expect(run(args, env)).rejects.toThrow("fresh --out");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+}
+
+atlasTest("offline cutting avoids adapter code, then --only repairs one cell using the original portrait", async () => {
+  await run(["--from-atlas", atlasFixture, "--master", atlasMaster, "--provider", "./missing.mjs"], { PYTHON: python });
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(readdirSync(dir)).toHaveLength(13);
+  const before = readFileSync(file("body.png"));
+  await run(["--provider", "openai", "--only", "head_base"]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(calls[0].body.images[0].image_url).toBe("data:image/jpeg;base64," + readFileSync(atlasMaster, "base64"));
+  expect(readFileSync(file("body.png"))).toEqual(before);
+  expect(readFileSync(file("head_base.png"))).toEqual(png);
+});
+
+atlasTest("a malformed paid result is retained without partial tiles, automatic retry or fallback", async () => {
+  await expect(run(["--provider", "openai", "--atlas", "--master", atlasMaster],
+    { ...openai, PYTHON: python })).rejects.toThrow("4:3");
+  expect(readFileSync(file("atlas.png"))).toEqual(png);
+  expect(readdirSync(dir)).toHaveLength(2);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });

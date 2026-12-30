@@ -16,7 +16,10 @@ export default function createProvider({ env, model, visionModel, quality }) {
   }
 
   async function render(task) {
-    const json = await request(model, task, { responseModalities: ["IMAGE", "TEXT"] });
+    const json = await request(model, task, {
+      responseModalities: ["IMAGE", "TEXT"],
+      imageConfig: task.id === "atlas" ? { aspectRatio: "4:3", imageSize: "2K" } : undefined,
+    });
     for (const candidate of json.candidates || []) {
       for (const part of candidate.content?.parts || []) {
         const data = part.inlineData?.data || part.inline_data?.data;

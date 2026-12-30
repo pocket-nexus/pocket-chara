@@ -16,8 +16,8 @@ export default function createProvider({ env, model, visionModel, quality }) {
   const post = (endpoint, body) => postJSON(`https://api.openai.com/v1/${endpoint}`,
     { Authorization: `Bearer ${apiKey}` }, body, apiKey);
 
-  async function render({ prompt, image }) {
-    const body = { model, prompt, quality, size: "1024x1024", output_format: "png", background: "opaque" };
+  async function render({ prompt, image, size = "1024x1024" }) {
+    const body = { model, prompt, quality, size, output_format: "png", background: "opaque" };
     const json = image
       ? await post("images/edits", { ...body, images: [{ image_url: dataURL(image) }], store: false })
       : await post("images/generations", body);

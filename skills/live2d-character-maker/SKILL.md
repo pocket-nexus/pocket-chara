@@ -21,6 +21,8 @@ Before starting, verify:
 
 When using a built-in image tool, add `--print-prompts` to the corresponding CLI command. This prints the prompts as JSON offline. Save the approved square master as `assets/raw/<slug>/<slug>_master.png` or `.jpg`. For each `layers[]` entry, edit that **same master** using its `prompt` and save `<slug>_<id>.png` in the same folder. Keep the specified flat background for the baker. Measure the rig manually or let the baker estimate it. Use separate folders for provider comparisons.
 
+For an economical first pass with an existing square portrait, [atlas mode](../../docs/IMAGE_PROVIDERS.md#one-edit-for-12-layers) requests all 12 layers in one grid. For manual generation use `python3 tools/decompose/atlas.py template <master> > grid.png`, edit that **grid** with `atlas.prompt` from `--atlas --print-prompts`, then import the result with `--master <master> --from-atlas <sheet>`. Inspect the jaw, blank face, eyebrows, accessories and expression alignment. Re-run individual failures with `--only <id>` on the original master in the same directory. Grid cells have less detail than separate full-size edits.
+
 ---
 
 ## Step 1 — Generate or Normalize the Master Portrait
