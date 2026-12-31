@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bake Nano Banana 3 decomposed Live2D character layers into:
+Bake decomposed Live2D character layers into:
   1. Tight-cropped, power-of-two PocketJS textures (1x StopWatch + @2x Tab5)
      using fast ESP32-S3 formats (PSM_4444 / PSM_8888, linear: false).
   2. Pruned, non-transparent-only 2D triangulated ArtMeshes (`src/live2d/mika_meshes.ts`)
@@ -530,6 +530,19 @@ def has_visible_pixels(im: Image.Image | None, alpha_thresh: int = 16, min_pixel
     a = im.getchannel("A")
     hist = a.histogram()
     return sum(hist[alpha_thresh + 1 :]) >= min_pixels
+
+
+def recover_thin_brows(raw: Image.Image, size: tuple[int, int], ink: tuple[int, int, int]) -> Image.Image | None:
+    """Recover dark subpixel strokes when an atlas tile keys out entirely."""
+    # A narrow eyebrow may be blended with the key in every source pixel.
+    # Bright green, cyan and magenta all have high HSV value. Suppress small
+    # background variations, then use the eyelash ink to avoid a green fringe.
+    if detect_chroma_key(raw)[1] == "custom":
+        return None
+    mask = raw.convert("HSV").getchannel("V").point(lambda v: max(0, min(255, (224 - v) * 2)))
+    brows = Image.new("RGBA", size, ink)
+    brows.putalpha(mask.resize(size, Image.Resampling.LANCZOS))
+    return brows if has_visible_pixels(brows) else None
 
 
 def _quantize_color_bins(
@@ -1646,6 +1659,8 @@ def main():
     raw_front = load_raw("hair_front")
     raw_acc = load_raw_opt("accessory")
     W, H = raw_master.size
+    # Auto-rigging indexes both the unkeyed face and its mask in master pixels.
+    raw_head_resized = raw_head.resize((W, H), Image.Resampling.LANCZOS) if raw_head.size != (W, H) else raw_head
 
     def key_layer(im: Image.Image | None) -> Image.Image | None:
         if im is None:
@@ -1657,7 +1672,7 @@ def main():
     print(f"2. Adaptive border-connected chromakeying (chroma={args.chroma})...")
     rgba_hair_back = key_layer(raw_hair_back)
     rgba_body = key_layer(raw_body)
-    rgba_head = key_layer(raw_head)
+    rgba_head = key_layer(raw_head_resized)
     rgba_front = key_layer(raw_front)
     rgba_acc = key_layer(raw_acc)
     rgba_eyebrows = key_layer(raw_eyebrows)
@@ -1694,7 +1709,7 @@ def main():
             "accStyle": "cat_ears_ahoge",
         }
     else:
-        auto_rig = auto_estimate_face_boxes(rgba_head, rgba_body, raw_master, raw_head, hair_mask=hair_mask)
+        auto_rig = auto_estimate_face_boxes(rgba_head, rgba_body, raw_master, raw_head_resized, hair_mask=hair_mask)
         auto_rig["accStyle"] = auto_detect_acc_style(rgba_acc, auto_rig)
 
     cfg = {**auto_rig, **rig_overrides}
@@ -1715,9 +1730,8 @@ def main():
     mouth_box = tuple(float(x) for x in cfg["mouthBox"])
     blush_box = tuple(float(x) for x in cfg["blushBox"])
 
-    eye_mode_label = "Nano Banana semantic (`eyes_no_iris`)" if raw_no_iris is not None else "fallback anatomy heuristic"
+    eye_mode_label = "semantic (`eyes_no_iris`)" if raw_no_iris is not None else "fallback anatomy heuristic"
     print(f"3. Extracting eyes ({eye_mode_label}), mouths, blush & expressions...")
-    raw_head_resized = raw_head.resize((W, H), Image.Resampling.LANCZOS) if raw_head.size != (W, H) else raw_head
     eye_sclera, eye_iris, eye_lash, eye_metrics = make_sclera_iris_lash(
         raw_master,
         raw_head_resized,
@@ -1750,6 +1764,8 @@ def main():
             )
 
     line_rgb = sample_lineart_color(eye_lash)
+    if raw_eyebrows is not None and raw_eyebrows.width < W and not has_visible_pixels(rgba_eyebrows):
+        rgba_eyebrows = recover_thin_brows(raw_eyebrows, (W, H), line_rgb)
 
     if raw_happy is not None:
         raw_happy_r = raw_happy.resize((W, H), Image.Resampling.LANCZOS) if raw_happy.size != (W, H) else raw_happy

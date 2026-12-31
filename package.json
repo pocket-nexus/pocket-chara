@@ -19,10 +19,10 @@
     "pack:motion": "bun tools/pack-motion.mjs",
     "pack:scene": "bun tools/pack-scene.mjs",
     "sync:server": "bun tools/sync-server/server.mjs",
-    "decompose": "node tools/nano-banana-decompose.mjs",
+    "decompose": "node tools/decompose.mjs",
     "push:char": "bun tools/push-char.mjs",
     "sim": "node tools/sim/serve.mjs",
     "sim:build": "node tools/sim/serve.mjs --build-only",
-    "test": "bun test ./tests/live2d.test.ts"
+    "test": "bun test ./tests/live2d.test.ts ./tests/decompose.test.mjs"
   }
 }
