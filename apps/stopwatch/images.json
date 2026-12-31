@@ -1,0 +1,506 @@
+{
+  "images/bg_kazusa_xmas.png": {
+    "format": "rgb565"
+  },
+  "images/bg_setsuna_xmas.png": {
+    "format": "rgb565"
+  },
+  "images/bg_tech.png": {
+    "format": "rgb565"
+  },
+  "images/bg_sakura.png": {
+    "format": "rgb565"
+  },
+  "images/bg_classroom.png": {
+    "format": "rgb565"
+  },
+  "images/bg_deepseek_room.png": {
+    "format": "rgb565"
+  },
+  "images/bg_marin_studio.png": {
+    "format": "rgb565"
+  },
+  "images/bg_rei_grid.png": {
+    "format": "rgb565"
+  },
+  "images/kazusa_hair_back.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_body.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_head_base.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_blush.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_eye_sclera.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_eye_iris.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_eye_lash.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_mouth_calm.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_hair_left.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_hair_right.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_hair_front.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_eyebrows.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_eyes_happy.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_eyes_blink.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_mouth_happy.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_mouth_surprised.png": {
+    "format": "rgba4"
+  },
+  "images/kazusa_mouth_shy.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_hair_back.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_body.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_head_base.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_blush.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_eye_sclera.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_eye_iris.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_eye_lash.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_mouth_calm.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_hair_left.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_hair_right.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_hair_front.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_eyebrows.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_acc_hairpin_0.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_acc_hairpin_1.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_acc_hairpin_2.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_eyes_happy.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_eyes_blink.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_mouth_happy.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_mouth_surprised.png": {
+    "format": "rgba4"
+  },
+  "images/setsuna_mouth_shy.png": {
+    "format": "rgba4"
+  },
+  "images/mika_hair_back.png": {
+    "format": "rgba4"
+  },
+  "images/mika_body.png": {
+    "format": "rgba4"
+  },
+  "images/mika_head_base.png": {
+    "format": "rgba4"
+  },
+  "images/mika_blush.png": {
+    "format": "rgba4"
+  },
+  "images/mika_eye_sclera.png": {
+    "format": "rgba4"
+  },
+  "images/mika_eye_iris.png": {
+    "format": "rgba4"
+  },
+  "images/mika_eye_lash.png": {
+    "format": "rgba4"
+  },
+  "images/mika_mouth_calm.png": {
+    "format": "rgba4"
+  },
+  "images/mika_hair_left.png": {
+    "format": "rgba4"
+  },
+  "images/mika_hair_right.png": {
+    "format": "rgba4"
+  },
+  "images/mika_hair_front.png": {
+    "format": "rgba4"
+  },
+  "images/mika_accessory.png": {
+    "format": "rgba4"
+  },
+  "images/mika_eyes_happy.png": {
+    "format": "rgba4"
+  },
+  "images/mika_eyes_blink.png": {
+    "format": "rgba4"
+  },
+  "images/mika_mouth_happy.png": {
+    "format": "rgba4"
+  },
+  "images/mika_mouth_surprised.png": {
+    "format": "rgba4"
+  },
+  "images/mika_mouth_shy.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_hair_back.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_body.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_head_base.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_blush.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_eye_sclera.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_eye_iris.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_eye_lash.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_mouth_calm.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_hair_left.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_hair_right.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_hair_front.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_eyebrows.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_accessory.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_eyes_happy.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_eyes_blink.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_eyes_shock.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_eyes_smug.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_mouth_happy.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_mouth_surprised.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_mouth_shy.png": {
+    "format": "rgba4"
+  },
+  "images/deepseek_mouth_playful.png": {
+    "format": "rgba4"
+  },
+  "images/marin_hair_back.png": {
+    "format": "rgba4"
+  },
+  "images/marin_body.png": {
+    "format": "rgba4"
+  },
+  "images/marin_head_base.png": {
+    "format": "rgba4"
+  },
+  "images/marin_blush.png": {
+    "format": "rgba4"
+  },
+  "images/marin_eye_sclera.png": {
+    "format": "rgba4"
+  },
+  "images/marin_eye_iris.png": {
+    "format": "rgba4"
+  },
+  "images/marin_eye_lash.png": {
+    "format": "rgba4"
+  },
+  "images/marin_mouth_calm.png": {
+    "format": "rgba4"
+  },
+  "images/marin_hair_left.png": {
+    "format": "rgba4"
+  },
+  "images/marin_hair_right.png": {
+    "format": "rgba4"
+  },
+  "images/marin_hair_front.png": {
+    "format": "rgba4"
+  },
+  "images/marin_eyebrows.png": {
+    "format": "rgba4"
+  },
+  "images/marin_accessory.png": {
+    "format": "rgba4"
+  },
+  "images/marin_eyes_happy.png": {
+    "format": "rgba4"
+  },
+  "images/marin_eyes_blink.png": {
+    "format": "rgba4"
+  },
+  "images/marin_eyes_shock.png": {
+    "format": "rgba4"
+  },
+  "images/marin_eyes_smug.png": {
+    "format": "rgba4"
+  },
+  "images/marin_mouth_happy.png": {
+    "format": "rgba4"
+  },
+  "images/marin_mouth_surprised.png": {
+    "format": "rgba4"
+  },
+  "images/marin_mouth_shy.png": {
+    "format": "rgba4"
+  },
+  "images/marin_mouth_playful.png": {
+    "format": "rgba4"
+  },
+  "images/rei_hair_back.png": {
+    "format": "rgba4"
+  },
+  "images/rei_body.png": {
+    "format": "rgba4"
+  },
+  "images/rei_head_base.png": {
+    "format": "rgba4"
+  },
+  "images/rei_blush.png": {
+    "format": "rgba4"
+  },
+  "images/rei_eye_sclera.png": {
+    "format": "rgba4"
+  },
+  "images/rei_eye_iris.png": {
+    "format": "rgba4"
+  },
+  "images/rei_eye_lash.png": {
+    "format": "rgba4"
+  },
+  "images/rei_mouth_calm.png": {
+    "format": "rgba4"
+  },
+  "images/rei_hair_left.png": {
+    "format": "rgba4"
+  },
+  "images/rei_hair_right.png": {
+    "format": "rgba4"
+  },
+  "images/rei_hair_front.png": {
+    "format": "rgba4"
+  },
+  "images/rei_eyebrows.png": {
+    "format": "rgba4"
+  },
+  "images/rei_acc_hairpin_0.png": {
+    "format": "rgba4"
+  },
+  "images/rei_acc_hairpin_1.png": {
+    "format": "rgba4"
+  },
+  "images/rei_eyes_happy.png": {
+    "format": "rgba4"
+  },
+  "images/rei_eyes_blink.png": {
+    "format": "rgba4"
+  },
+  "images/rei_eyes_shock.png": {
+    "format": "rgba4"
+  },
+  "images/rei_eyes_smug.png": {
+    "format": "rgba4"
+  },
+  "images/rei_mouth_happy.png": {
+    "format": "rgba4"
+  },
+  "images/rei_mouth_surprised.png": {
+    "format": "rgba4"
+  },
+  "images/rei_mouth_shy.png": {
+    "format": "rgba4"
+  },
+  "images/rei_mouth_playful.png": {
+    "format": "rgba4"
+  },
+  "images/sora_hair_back.png": {
+    "format": "rgba4"
+  },
+  "images/sora_body.png": {
+    "format": "rgba4"
+  },
+  "images/sora_head_base.png": {
+    "format": "rgba4"
+  },
+  "images/sora_blush.png": {
+    "format": "rgba4"
+  },
+  "images/sora_eye_sclera.png": {
+    "format": "rgba4"
+  },
+  "images/sora_eye_iris.png": {
+    "format": "rgba4"
+  },
+  "images/sora_eye_lash.png": {
+    "format": "rgba4"
+  },
+  "images/sora_mouth_calm.png": {
+    "format": "rgba4"
+  },
+  "images/sora_hair_left.png": {
+    "format": "rgba4"
+  },
+  "images/sora_hair_right.png": {
+    "format": "rgba4"
+  },
+  "images/sora_hair_front.png": {
+    "format": "rgba4"
+  },
+  "images/sora_accessory.png": {
+    "format": "rgba4"
+  },
+  "images/sora_eyes_happy.png": {
+    "format": "rgba4"
+  },
+  "images/sora_eyes_blink.png": {
+    "format": "rgba4"
+  },
+  "images/sora_mouth_happy.png": {
+    "format": "rgba4"
+  },
+  "images/sora_mouth_surprised.png": {
+    "format": "rgba4"
+  },
+  "images/sora_mouth_shy.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_hair_back.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_body.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_head_base.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_blush.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_eye_sclera.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_eye_iris.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_eye_lash.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_mouth_calm.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_hair_left.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_hair_right.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_hair_front.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_eyebrows.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_acc_earring_0.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_acc_ahoge_1.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_acc_hairpin_2.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_eyes_happy.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_eyes_blink.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_eyes_shock.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_eyes_smug.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_mouth_happy.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_mouth_surprised.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_mouth_shy.png": {
+    "format": "rgba4"
+  },
+  "images/pocketjs_mouth_playful.png": {
+    "format": "rgba4"
+  },
+  "images/particle_heart.png": {
+    "format": "rgba4"
+  },
+  "images/particle_star.png": {
+    "format": "rgba4"
+  }
+}

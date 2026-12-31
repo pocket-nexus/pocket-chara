@@ -6,6 +6,9 @@ node_modules/
 # Build & deployment outputs
 dist/
 build*/
+.pocket-build/
+apps/*/images/
+assets/backgrounds/baked_512/
 programs/*/build*/
 programs/*/managed_components/
 programs/*/dependencies.lock

@@ -1,8 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { beforeEach, describe, expect, test } from "bun:test";
+import {
+  STOPWATCH_PROFILE,
+  SUGARAT_PROFILE,
+  mountRoundCharaApp,
+} from "../src/shared/round_app";
+import { BUILTIN_ROSTER, BUILTIN_SCENES } from "../src/generated/builtin_roster";
 import { mountStopWatchApp } from "../src/stopwatch/app";
 import { mountTab5App } from "../src/tab5/app";
-import { BTN, PROP } from "../src/ui/kit";
+import { BTN, DISPLAY, PROP } from "../src/ui/kit";
 import { encodeQrMatrix, uploadQrTexture } from "../src/ui/qr";
 import {
   MotionScheduler,
@@ -16,7 +22,9 @@ import {
 } from "../src/motion/sdk";
 import {
   cycleLive2DMoodCode,
+  getActiveLive2DCharacterName,
   getLive2DDeviceEnv,
+  getLive2DMoodCode,
   getLive2DParallaxOffset,
   getLive2DStateSnapshot,
   live2DTouchEnd,
@@ -580,7 +588,9 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
     expect(getLive2DStateSnapshot().activeMotionId).toBe("wave-hi");
   });
 
-  test("pack-motion.mjs compiles Modern TS motion into verified MOTP v1 .mot.pak with OXBC v5 & valid CRC32", () => {
+  test.skipIf(!existsSync("vendor/quickjs-oxide/target/release/qjs"))(
+    "pack-motion.mjs compiles Modern TS motion into verified MOTP v1 .mot.pak with OXBC v5 & valid CRC32",
+    () => {
     const outPath = "/tmp/test-coffee-stretch.mot.pak";
     const res = packMotionFile("assets/motions/coffee-stretch.ts", outPath, "coffee-stretch");
     expect(existsSync(outPath)).toBe(true);
@@ -1147,5 +1157,229 @@ describe("Pocket-Chara Pure PocketJS ui.* Engine, Motions, QR & Sync", () => {
     host.meshCalls.clear();
     host.tick(app.frame, 2);
     expect([...host.meshCalls.values()].some((c) => c.tex === 701 && c.byteLen > 8)).toBe(true);
+  });
+
+  test("baked Kazusa v2 and Setsuna v2 .l2d.pak binaries verify CRC32, layers, and roster registration", () => {
+    expect(BUILTIN_ROSTER.length).toBe(8);
+    expect(BUILTIN_SCENES.length).toBe(9);
+    expect(BUILTIN_ROSTER[0]!.id).toBe("kazusa");
+    expect(BUILTIN_ROSTER[1]!.id).toBe("setsuna");
+
+    const kazusa = parseL2dPak(
+      new Uint8Array(readFileSync("assets/characters/kazusa/kazusa-stopwatch.l2d.pak")),
+    );
+    expect(kazusa.pack.id).toBe("kazusa");
+    expect(kazusa.pack.version).toBe(2);
+    expect(kazusa.pack.meshes.length).toBe(12);
+    expect(kazusa.textures.length).toBe(17);
+
+    const setsuna = parseL2dPak(
+      new Uint8Array(readFileSync("assets/characters/setsuna/setsuna-stopwatch.l2d.pak")),
+    );
+    expect(setsuna.pack.id).toBe("setsuna");
+    expect(setsuna.pack.version).toBe(2);
+    expect(setsuna.pack.meshes.length).toBe(15);
+    expect(setsuna.textures.length).toBe(20);
+  });
+
+  test("unified round app mounts on both StopWatch (466x466 direct-bridge) and Sugarat (360x360 std-drivers) without Oxide", () => {
+    for (const profile of [STOPWATCH_PROFILE, SUGARAT_PROFILE]) {
+      const host = installMockPocketUi({ enableCage: true });
+      const requests: string[] = [];
+      (globalThis as unknown as { pocketDevice?: unknown }).pocketDevice = {
+        sync(
+          onNum?: (k: string, v: number) => void,
+          onTxt?: (k: string, v: string) => void,
+          onArr?: (k: string, v: number[]) => void,
+        ) {
+          if (profile.bridgeMode === "std-drivers") {
+            onTxt?.("drivers", "battery,backlight,tone,imu,button,power");
+            onNum?.("battery_level", 84);
+            onNum?.("battery_charging", 0);
+            onArr?.("imu_accel", [0.1, -0.05, 0.98]);
+            onArr?.("imu_gyro", [1.0, -2.0, 0.5]);
+          } else {
+            onNum?.("hour", 20);
+            onNum?.("minute", 45);
+            onNum?.("batteryLevel", 92);
+            onNum?.("charging", 1);
+            onNum?.("accelX", 0.08);
+            onNum?.("accelY", -0.04);
+            onNum?.("accelZ", 0.99);
+          }
+          return 1;
+        },
+        request(cmd: string) {
+          requests.push(cmd);
+          return true;
+        },
+        textures(bind: (name: string, handle: number) => void) {
+          let h = 200;
+          for (const sc of BUILTIN_SCENES) {
+            if (sc.tex) bind(sc.tex, h++);
+          }
+          for (const ch of BUILTIN_ROSTER) {
+            for (const t of ch.pack.textureNames) {
+              if (t) bind(t, h++);
+            }
+          }
+          bind("images/particle_heart.png", h++);
+          bind("images/particle_star.png", h++);
+          return h - 200;
+        },
+      };
+
+      mountRoundCharaApp(profile);
+      const frameFn = (globalThis as unknown as { frame?: (dt: number, b: number, p: number, x: number, y: number) => void }).frame;
+      expect(typeof frameFn).toBe("function");
+      host.cageCalls.clear();
+      host.tick(frameFn!, 4);
+      expect(host.cageCalls.size).toBeGreaterThanOrEqual(8);
+      if (profile.bridgeMode === "std-drivers") {
+        expect(requests.some((r) => r === "drv:imu.setRate 60")).toBe(true);
+      }
+      delete (globalThis as unknown as { pocketDevice?: unknown }).pocketDevice;
+    }
+  });
+
+  test("switching through all 8 BUILTIN_ROSTER characters twice with enableCage preserves geometry and submits valid meshes", () => {
+    const host = installMockPocketUi({ enableCage: true });
+    (globalThis as unknown as { pocketDevice?: unknown }).pocketDevice = {
+      sync: () => 1,
+      request: () => true,
+      textures(bind: (name: string, handle: number) => void) {
+        let h = 300;
+        for (const sc of BUILTIN_SCENES) {
+          if (sc.tex) bind(sc.tex, h++);
+        }
+        for (const ch of BUILTIN_ROSTER) {
+          for (const t of ch.pack.textureNames) {
+            if (t) bind(t, h++);
+          }
+        }
+        bind("images/particle_heart.png", h++);
+        bind("images/particle_star.png", h++);
+        return h - 300;
+      },
+    };
+
+    mountRoundCharaApp(STOPWATCH_PROFILE);
+    const frameFn = (
+      globalThis as unknown as {
+        frame?: (dt: number, b: number, p: number, x: number, y: number) => void;
+      }
+    ).frame!;
+
+    const origCounts = BUILTIN_ROSTER.map((entry) =>
+      entry.pack.meshes.map((m) => ({
+        restLen: m.restVerts.length,
+        idxLen: m.indices.length,
+      })),
+    );
+
+    // Cycle through all 8 characters TWICE via BTN.SELECT (16 character loads)
+    for (let step = 0; step < BUILTIN_ROSTER.length * 2; step++) {
+      const expectedIdx = step % BUILTIN_ROSTER.length;
+      const expectedChar = BUILTIN_ROSTER[expectedIdx]!;
+      host.cageCalls.clear();
+      host.meshCalls.clear();
+      host.tick(frameFn, 3, 0);
+
+      // Verify immutable roster geometry was NOT wiped in-place
+      for (let mIdx = 0; mIdx < expectedChar.pack.meshes.length; mIdx++) {
+        const mesh = expectedChar.pack.meshes[mIdx]!;
+        expect(mesh.restVerts.length).toBe(origCounts[expectedIdx]![mIdx]!.restLen);
+        expect(mesh.indices.length).toBe(origCounts[expectedIdx]![mIdx]!.idxLen);
+        expect(mesh.restVerts.length).toBeGreaterThan(0);
+        expect(mesh.indices.length).toBeGreaterThan(0);
+      }
+
+      // Every active mesh must submit a valid cage or mesh call (no dropped NaN layers)
+      const submittedNodes = new Set<number>();
+      for (const [id, c] of host.cageCalls) {
+        if (c.vcount > 0 && c.icount > 0) submittedNodes.add(id);
+      }
+      for (const [id, m] of host.meshCalls) {
+        if (m.byteLen > 8 && m.vcount > 0) submittedNodes.add(id);
+      }
+      // All non-zero-opacity layers (everything except hidden blush) must render
+      expect(submittedNodes.size).toBeGreaterThanOrEqual(expectedChar.pack.meshes.length - 1);
+
+      // Trigger BTN.SELECT rising edge -> next character, then release
+      host.tick(frameFn, 1, BTN.SELECT);
+      host.tick(frameFn, 1, 0);
+    }
+
+    delete (globalThis as unknown as { pocketDevice?: unknown }).pocketDevice;
+  });
+
+  test("StopWatch 3-key arbiter routing: BTN.A cycles mood, BTN.B cycles scene without opening menu, BTN.SELECT switches character", () => {
+    const host = installMockPocketUi({ enableCage: true });
+    (globalThis as unknown as { pocketDevice?: unknown }).pocketDevice = {
+      sync: () => 1,
+      request: () => true,
+      textures(bind: (name: string, handle: number) => void) {
+        let h = 400;
+        for (const sc of BUILTIN_SCENES) {
+          if (sc.tex) bind(sc.tex, h++);
+        }
+        for (const ch of BUILTIN_ROSTER) {
+          for (const t of ch.pack.textureNames) {
+            if (t) bind(t, h++);
+          }
+        }
+        bind("images/particle_heart.png", h++);
+        bind("images/particle_star.png", h++);
+        return h - 400;
+      },
+    };
+
+    mountRoundCharaApp(STOPWATCH_PROFILE);
+    const frameFn = (
+      globalThis as unknown as {
+        frame?: (dt: number, b: number, p: number, x: number, y: number) => void;
+      }
+    ).frame!;
+
+    host.tick(frameFn, 2, 0);
+    expect(getActiveLive2DCharacterName()).toBe("Kazusa");
+    const mood0 = getLive2DMoodCode();
+    // Root's first image child is bgImg
+    const bgNode = [...host.nodes.values()].find((n) => n.parent === 2 && n.image >= 0)!;
+    const initialBg = bgNode.image;
+    // Menu scrim is created hidden (PROP.visible === 0); verify no Done button is visible
+    const isMenuVisible = () => {
+      const doneBtnId = host.findButtonByText("Done");
+      if (!doneBtnId) return false;
+      let cur = host.nodes.get(doneBtnId);
+      while (cur) {
+        if (cur.props.get(PROP.display) === DISPLAY.none) return false;
+        cur = cur.parent ? host.nodes.get(cur.parent) : undefined;
+      }
+      return true;
+    };
+    expect(isMenuVisible()).toBe(false);
+
+    // 1. BTN.A -> cycles mood, does NOT switch character or open menu
+    host.tick(frameFn, 1, BTN.A);
+    host.tick(frameFn, 1, 0);
+    expect(getLive2DMoodCode()).not.toBe(mood0);
+    expect(getActiveLive2DCharacterName()).toBe("Kazusa");
+    expect(isMenuVisible()).toBe(false);
+
+    // 2. BTN.B -> cycles scene (bg image changes), does NOT switch character or open menu
+    host.tick(frameFn, 1, BTN.B);
+    host.tick(frameFn, 1, 0);
+    expect(bgNode.image).not.toBe(initialBg);
+    expect(getActiveLive2DCharacterName()).toBe("Kazusa");
+    expect(isMenuVisible()).toBe(false);
+
+    // 3. BTN.SELECT (A+B chord) -> switches character to Setsuna
+    host.tick(frameFn, 1, BTN.SELECT);
+    host.tick(frameFn, 1, 0);
+    expect(getActiveLive2DCharacterName()).toBe("Setsuna");
+    expect(isMenuVisible()).toBe(false);
+
+    delete (globalThis as unknown as { pocketDevice?: unknown }).pocketDevice;
   });
 });
